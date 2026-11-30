@@ -1,6 +1,7 @@
 import type { CanvasNodeData } from "@/types/canvas";
 import type { ProductPromptMetadata } from "./商品提示词规则";
-import { productPlanningCommit } from "./商品策划协议恢复";
+import { productPlanningCommit, savedProductPlanningCandidate } from "./商品策划协议恢复";
+import { PRODUCT_BATCH_SLOT, PRODUCT_OUTLINE_SLOT, isProductPlanningGroup } from "./商品策划分批";
 
 export type PlanningResolution = { taskId: string; status: "succeeded" | "failed" };
 export type PlanningRecoveryMetadata = ProductPromptMetadata & { productPlanningResolution?: PlanningResolution };
@@ -8,11 +9,16 @@ export function productPlanningRecovery(node?: CanvasNodeData | null) {
     const metadata = node?.metadata as PlanningRecoveryMetadata | undefined;
     const commit = productPlanningCommit(node);
     const task = metadata?.gatewayGenerationTasks?.filter(task =>
-        task.slotId === "product-image-plan" || task.slotId === "product-image-plan-repair").at(-1);
+        ["product-image-plan", "product-image-plan-repair", PRODUCT_OUTLINE_SLOT, PRODUCT_BATCH_SLOT].includes(task.slotId)
+        || isProductPlanningGroup(task.slotId)).at(-1);
     if (commit) return { kind: "save" as const, ...commit, label: "继续保存",
         hint: "提示词卡片已生成，保存确认尚未完成；继续保存会沿用原任务。" };
-    if (!task || metadata?.productPlanningResolution?.taskId === task.taskId) return undefined;
-    const candidate = (metadata as PlanningRecoveryMetadata & { productPlanningCandidate?: { taskId: string } })?.productPlanningCandidate;
+    if (!task || (metadata?.productPlanningResolution?.taskId === task.taskId
+        && (!isProductPlanningGroup(task.slotId) || metadata.productPlanningResolution.status === "succeeded"))) return undefined;
+    const candidate = savedProductPlanningCandidate(node);
+    if (task.slotId === PRODUCT_OUTLINE_SLOT || task.slotId === PRODUCT_BATCH_SLOT || isProductPlanningGroup(task.slotId))
+        return { kind: "resume" as const, ...task, label: "继续策划", progress: candidate?.batches,
+            hint: "继续未完成的批次，已经保存的提示词不会重写。" };
     if (candidate) return { kind: "repair" as const, ...task, label: "继续修正", hint: "已保留模型返回的方案，继续只修正该方案。" };
     const receipt = metadata?.gatewayGenerationReceipts?.find(item => item.taskId === task.taskId);
     if (receipt && Number.isSafeInteger(metadata?.productImagePlan?.imageCount)) return { kind: "save" as const, ...task, label: "继续保存",
@@ -21,7 +27,7 @@ export function productPlanningRecovery(node?: CanvasNodeData | null) {
 }
 export const productPlanningResolutionPatch = (resolution: PlanningResolution): PlanningRecoveryMetadata =>
     ({ productPlanningResolution: resolution });
-export function productPlanningRecoveryError(error: unknown, kind?: "save" | "query" | "repair") {
+export function productPlanningRecoveryError(error: unknown, kind?: "save" | "query" | "repair" | "resume") {
     const code = (error as { code?: string } | null)?.code;
     const temporary = ["request_timeout", "generation_connection_unknown", "generation_canvas_unsaved",
         "generation_canvas_unconfirmed", "generation_http_busy", "generation_unavailable", "generation_ack_invalid"].includes(code || "");

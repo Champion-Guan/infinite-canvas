@@ -59,7 +59,7 @@ async function failureMessage(host, job, options) {
 }
 
 const slots = new Set();
-/** @param {{host: any, scope: {productId: string, nodeId: string, slotId: string}, prepare: Function, bind: Function, previous?: any, recordTask: Function, applyAndSave: Function, onSubmitted?: () => void, onProgress?: Function, signal?: AbortSignal, retry?: boolean, recoverOnly?: boolean, wait?: Function, retryWait?: Function, makeId?: Function, deferConfirm?: () => boolean}} options */
+/** @param {{host: any, scope: {productId: string, nodeId: string, slotId: string}, prepare: Function, bind: Function, previous?: any, recordTask: Function, applyAndSave: Function, onSubmitted?: () => void, onProgress?: Function, signal?: AbortSignal, retry?: boolean, recoverOnly?: boolean, wait?: Function, retryWait?: Function, makeId?: Function, deferConfirm?: () => boolean, canRetryFailure?: (job: {id: string, reason?: string, result?: {status: number} | null}, replacing: boolean) => boolean}} options */
 export async function runCanvasImageTask(options) {
   const key = JSON.stringify([options.scope?.productId, options.scope?.nodeId, options.scope?.slotId]);
   requireValue(!slots.has(key), 'generation_slot_busy', '该生成任务正在处理，请勿重复点击。', 409);
@@ -67,7 +67,7 @@ export async function runCanvasImageTask(options) {
   try { return await run(options); } finally { slots.delete(key); }
 }
 async function run({ host, scope, prepare, bind, previous, recordTask, applyAndSave, onSubmitted,
-  signal, onProgress, retry = false, recoverOnly = false, wait = delay, retryWait, makeId = () => crypto.randomUUID(), deferConfirm } = {}) {
+  signal, onProgress, retry = false, recoverOnly = false, wait = delay, retryWait, makeId = () => crypto.randomUUID(), deferConfirm, canRetryFailure } = {}) {
   requireValue(host?.submit && host?.get && host?.deliver && host?.checkpoint && typeof prepare === 'function' &&
     typeof bind === 'function' && typeof recordTask === 'function' && typeof applyAndSave === 'function' &&
     typeof scope?.productId === 'string' && typeof scope.nodeId === 'string' && typeof scope.slotId === 'string',
@@ -113,6 +113,10 @@ async function run({ host, scope, prepare, bind, previous, recordTask, applyAndS
     }
     if (job && !recoverOnly && (['failed', 'cancelled'].includes(job.state) || job.state === 'succeeded' && job.applied && retry)) {
       requireValue(retry, 'generation_explicit_retry_required', retry ? '' : `${await failureMessage(host, job, { signal, retryWait })}请明确点击重试后再生成。`, 409);
+      if (job.state === 'failed' && canRetryFailure && !canRetryFailure(job, true))
+        requireValue(false, job.reason === 'upstream_result_missing' ? 'generation_result_unknown' : 'generation_failed',
+          job.reason === 'upstream_result_missing' ? '未能确认上游是否已完成，本批不会重新提交。'
+            : await failureMessage(host, job, { signal, retryWait }), job.result?.status || 409);
       if (job.state === 'cancelled' && job.reason === 'replaced_before_dispatch') {
         // 多页面恢复同一旧身份时共用后继ID；旧页面迟到重试不会再生成另一笔。
         const hash = await imageRequestHash({ retiredTaskId: descriptor.taskId, ...target });
@@ -172,8 +176,10 @@ async function run({ host, scope, prepare, bind, previous, recordTask, applyAndS
     // 结果落盘失败可以重试同一份响应，不重新调用上游。
     if (job.state === 'uncertain' && job.reason === 'result_save_unconfirmed')
       job = scoped(await host.retryResultSave(task.id), target, task.id);
-    if (job.state !== 'succeeded') requireValue(false, job.state === 'uncertain' ? 'generation_result_unknown' : 'generation_failed',
-      job.state === 'uncertain' ? '上游是否完成尚未确认，不能自动重试或重复计费。'
+    const resultUnknown = job.state === 'uncertain' || canRetryFailure && job.reason === 'upstream_result_missing';
+    if (job.state !== 'succeeded') requireValue(false, resultUnknown ? 'generation_result_unknown'
+      : job.state === 'failed' && canRetryFailure?.(job, false) ? 'generation_retryable_failure' : 'generation_failed',
+      resultUnknown ? '上游是否完成尚未确认，不能自动重试或重复计费。'
         : await failureMessage(host, job, { signal, retryWait }), job.result?.status || 409);
     if (signal?.aborted) throw new DOMException('已取消', 'AbortError');
     return await host.deliver(task, { signal, retryWait,

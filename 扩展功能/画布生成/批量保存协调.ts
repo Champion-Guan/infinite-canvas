@@ -5,12 +5,29 @@ export type BatchCanvasSaveOutcome = "saved" | "not-saved" | "failed";
 
 const scopes = new Map<string, BatchSaveScope>();
 const completionWaiters = new Map<string, Set<(outcome: BatchCanvasSaveOutcome) => void>>();
+const activityListeners = new Set<() => void>();
+let activeProjects: ReadonlySet<string> = new Set();
+
+export const activeBatchCanvasProjects = () => activeProjects;
+export function subscribeBatchCanvasActivity(listener: () => void) {
+    activityListeners.add(listener);
+    return () => { activityListeners.delete(listener); };
+}
+
+function publishBatchCanvasActivity() {
+    activeProjects = new Set(scopes.keys());
+    for (const listener of activityListeners) listener();
+}
 
 export function beginBatchCanvasSave(projectId: string) {
     if (!projectId) throw new Error("批量保存需要产品标识。");
     const current = scopes.get(projectId);
-    if (current) current.depth++;
-    else scopes.set(projectId, { depth: 1, dirty: false, persistAllowance: 0 });
+    if (current) {
+        current.depth++;
+        return;
+    }
+    scopes.set(projectId, { depth: 1, dirty: false, persistAllowance: 0 });
+    publishBatchCanvasActivity();
 }
 
 export function markBatchCanvasDirty(projectId: string) {
@@ -78,6 +95,7 @@ export function completeBatchCanvasSave(projectId: string, outcome: BatchCanvasS
     // 否则后续节点更新会绕过批量保存，重新触发整画布写入。
     if (!scope || scope.depth > 0) return;
     scopes.delete(projectId);
+    publishBatchCanvasActivity();
     const waiters = completionWaiters.get(projectId);
     if (waiters) {
         completionWaiters.delete(projectId);

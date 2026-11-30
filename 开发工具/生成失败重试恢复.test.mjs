@@ -68,18 +68,20 @@ test('提交与旧身份收口并发时，以服务端已存在的任务为准�
   } finally { await f.close(); }
 });
 
-test('待核实的真实在途任务保持原状；显式重试也不能用新请求覆盖', async () => {
+test('上游断开后没有结果的真实任务保持原状；分批策划不能用新请求覆盖', async () => {
   const f = await generationFixture();
   try {
     const bound = await f.bind(), input = f.submit(bound.binding), previous = await preparedIdentity(input);
     f.reply.disconnect = true; await f.tasks.submit(input); await f.tasks.drain();
     const before = f.tasks.get(input.id);
-    assert.equal((await f.tasks.retirePreparedTask(previous)).state, 'uncertain');
+    assert.equal(before.reason, 'upstream_result_missing');
+    assert.deepEqual(await f.tasks.retirePreparedTask(previous), before);
     await assert.rejects(runCanvasImageTask({
       host: { get: async id => f.tasks.get(id), retirePreparedTask: () => assert.fail('不能封存已存在任务'),
         submit: () => assert.fail('不能重复提交'), deliver() {}, checkpoint() {} },
       scope: { productId: input.productId, nodeId: input.nodeId, slotId: 'one' },
       previous: { taskId: input.id, slotId: 'one', binding: input.binding, requestHash: previous.requestHash }, retry: true,
+      canRetryFailure: job => job.reason === 'interrupted_before_dispatch',
       prepare: () => assert.fail('不能重新组装'), bind() {}, recordTask() {}, applyAndSave() {},
     }), code('generation_result_unknown'));
     assert.deepEqual(f.tasks.get(input.id), before); assert.equal(f.requests.length, 1);
@@ -95,6 +97,18 @@ test('账本缺失但存在执行痕迹时拒绝封存，不把缺失误当成�
     await assert.rejects(f.tasks.retirePreparedTask(previous), code('generation_admission_pending'));
     assert.throws(() => f.tasks.get(input.id), code('generation_not_found')); assert.equal(f.requests.length, 0);
   } finally { await f.close(); }
+});
+
+test('分批策划不能替换账本已标失败但没有核实上游结果的任务', async () => {
+  const id = randomUUID(), productId = 'product', nodeId = 'node', slotId = 'product-image-plan-batch';
+  await assert.rejects(runCanvasImageTask({
+    host: { get: async () => ({ id, productId, nodeId, state: 'failed', reason: 'upstream_result_missing' }),
+      submit: () => assert.fail('不能重复提交'), deliver() {}, checkpoint() {} },
+    scope: { productId, nodeId, slotId },
+    previous: { taskId: id, slotId, binding: `provider:${'a'.repeat(64)}`, requestHash: 'c'.repeat(64) },
+    retry: true, canRetryFailure: job => job.reason === 'interrupted_before_dispatch',
+    prepare: () => assert.fail('不能准备新请求'), bind() {}, recordTask() {}, applyAndSave() {},
+  }), code('generation_result_unknown'));
 });
 
 test('拒绝跨产品身份及无效字段，满账本不新增封存记录', async () => {

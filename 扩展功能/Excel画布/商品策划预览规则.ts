@@ -1,5 +1,6 @@
 import { Allow, parse } from "partial-json";
 import type { CanvasNodeData } from "@/types/canvas";
+import { PRODUCT_OUTLINE_SLOT } from "./商品策划分批";
 
 type PreviewField = { label: string; text: string };
 type PreviewPrompt = { chinese: string; english: string };
@@ -27,7 +28,8 @@ function prompt(value: unknown): PreviewPrompt {
 export function productPlanningPreviewText(node: CanvasNodeData, previews: ReadonlyMap<string, {
     slotId: string; text: string;
 }> | null): string {
-    const task = node.metadata?.gatewayGenerationTasks?.find(item => item.slotId === "product-image-plan");
+    const task = node.metadata?.gatewayGenerationTasks?.filter(item =>
+        item.slotId === "product-image-plan" || item.slotId === PRODUCT_OUTLINE_SLOT).at(-1);
     const preview = task && previews?.get(task.taskId);
     return preview?.slotId === task?.slotId ? preview?.text || "" : "";
 }
@@ -57,7 +59,7 @@ export function readProductPlanningPreview(raw: string): ProductPlanningPreview 
             name: text(image.name), kind: Object.hasOwn(kinds, kind) ? kinds[kind] : "",
             fields: fields(image, [
                 ["buyerQuestion", "买家问题"], ["evidence", "商品依据"], ["composition", "画面与构图"],
-                ["constraints", "禁止改动"], ["copyLayout", "图片文字与排版"], ["checks", "人工检查"],
+                ["constraints", "禁止改动"], ["designDirection", "设计说明"], ["copyLayout", "图片文字与排版"], ["checks", "人工检查"],
             ]),
             prompt: prompt(image.prompt),
             variants: Object.entries(record(image.variants)).map(([id, value]) => ({ id, prompt: prompt(value) })),

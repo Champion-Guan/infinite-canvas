@@ -59,6 +59,7 @@ test('真实策划按钮将恢复入口绑定仅恢复意图，普通策划与�
         [{ gatewayGenerationTasks: [task] }, '查询原任务', true, false],
         [{ productPlanningPendingCommit: task }, '重试保存', true, false],
         [{ gatewayGenerationTasks: [task], productPlanningCandidate: { taskId: task.taskId } }, '继续修正', false, true],
+        [{ gatewayGenerationTasks: [{...task, slotId:'product-image-plan-batch'}] }, '继续策划', false, false],
         [{ gatewayGenerationTasks: [task], productPlanningResolution: { taskId: task.taskId, status: 'succeeded' } }, '重新策划', false, false],
         [{generationNotificationCopy:true,productPlanningPendingCommit:task},'AI写提示词',false,false],
         [{gatewayGenerationTasks:[task],productPlanningTaskOwner:{nodeId:'old-parameter',productId:'product',taskId:task.taskId}},'AI写提示词',false,false],
@@ -76,8 +77,17 @@ test('真实策划按钮将恢复入口绑定仅恢复意图，普通策划与�
         }
         await new Promise(done => setImmediate(done));
         const { onRepairProgress, ...intent } = calls.at(-1)[4];
-        assert.deepEqual(intent, { recoverOnly, repairOnly });
+        assert.deepEqual(intent, { batched: true, recoverOnly, repairOnly });
         assert.equal(typeof onRepairProgress, 'function');
         assert.equal(calls.at(-1)[0], ctx);
     }
+    const ctx = { node: node({
+        gatewayGenerationTasks: [{...task, slotId:'product-image-plan-group:1'}],
+        productPlanningCandidate: {...task, batches:{total:102,completed:0,base:{total:17,completed:5}}},
+    }) };
+    const tree = ui.ProductPlanningButton({ ctx: {...ctx,getNode:()=>ctx.node}, productId:'product' });
+    const progress = tree.props.children[2].props.children;
+    assert.deepEqual(progress[0].props.children, ['底稿 ',5,' / ',17]);
+    assert.deepEqual(progress[1].props.children, ['变体正文',' ',0,' / ',102]);
+    assert.equal(progress[2].props.max,102);
 });

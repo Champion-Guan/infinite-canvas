@@ -31,11 +31,12 @@ function collector(path, name) {
 }
 const collectImageStorageKeys = collector('.运行/3100源/画布副本/web/src/services/image-storage.ts', 'collectImageStorageKeys');
 const collectMediaStorageKeys = collector('.运行/3100源/画布副本/web/src/services/file-storage.ts', 'collectMediaStorageKeys');
+const removeWorkbookProductIndex = collector('扩展功能/Excel/Excel产品归属.ts', 'removeWorkbookProductIndex');
 const mediaNode = (key, extra = {}) => ({ id: key, metadata: { storageKey: key, ...extra } });
 function state() {
   return { hydrated: true, projects: [{ id: 'active', nodes: [mediaNode('image:shared')] }],
     deletedProjects: [{ id: 'deleted', deletedAt: '2026-10-27', project: { id: 'deleted', nodes: [mediaNode('image:delivery', { originalStorageKey: 'image:original' }), mediaNode('image:shared'), mediaNode('video:deleted'), mediaNode('audio:deleted')] } }],
-    guanWorkbooks: { contract: { productSets: [{ id: 'live-book' }], products: [{ id: 'deleted', productSetId: 'live-book' }],
+    guanWorkbooks: { contract: { productSets: [{ id: 'live-book', productIds:['deleted'] }], products: [{ id: 'deleted', productSetId: 'live-book' }],
       tasks: [{ id: 'task', productId: 'deleted' }], runs: [{ id: 'run', taskId: 'task' }], providerAttempts: [{ id: 'attempt', runId: 'run' }], assets: [{ id: 'result', providerAttemptId: 'attempt', storageKey: 'image:result' }] },
       recycledWorkbooks: [{ id: 'book', deletedAt: '2026-10-27', workbook: { id: 'book' }, projects: [{ id: 'book-product', nodes: [mediaNode('video:book')] }], records: { tasks: [{ id: 'book-task', productId: 'book-product' }] } }] } };
 }
@@ -81,6 +82,7 @@ async function fixture(t, fn) {
     '@/services/image-storage': { collectImageStorageKeys }, '@/services/file-storage': { collectMediaStorageKeys },
     '@/stores/canvas/use-canvas-store': { useCanvasStore: { getState: () => canvas, setState(value) { canvas = { ...canvas, ...value }; persist(); } } },
     '@/stores/use-asset-store': { useAssetStore: { getState: () => assets } }, '../本机存储/回收站归属.mjs': ownership,
+    '../Excel/Excel产品归属': { removeWorkbookProductIndex },
   });
   const ids = {}, blobs = {};
   try {
@@ -129,6 +131,9 @@ test('清空产品回收站实删专属文件和日志，保护活跃共享图�
   const result = await f.api.clearRecycleStorage('product_recycle'); assert.equal(result.pending, false);
   assert.equal(f.canvas().deletedProjects.length, 0); assert.equal(f.canvas().guanWorkbooks.contract.products.length, 0);
   assert.equal(f.canvas().guanWorkbooks.contract.productSets.length, 1); assert.equal(f.canvas().guanWorkbooks.recycledWorkbooks.length, 1);
+  assert.equal(f.canvas().guanWorkbooks.contract.productSets[0].productIds.length, 0);
+  const saved = await f.app.createInstance({storeName:'app_state'}).getItem('infinite-canvas:canvas_store');
+  assert.equal(JSON.parse(saved).state.guanWorkbooks.contract.productSets[0].productIds.length, 0);
   for (const [key, id] of Object.entries(f.ids)) assert.equal(hasMedia(f.workspace, id), ['image:shared', 'video:book'].includes(key), key);
   assert.equal(await f.app.createInstance({ storeName: 'image_generation_logs' }).getItem('log'), null);
   assert.equal(row(await f.workspace.readDetailedUsage(), 'product_recycle').records, 0);

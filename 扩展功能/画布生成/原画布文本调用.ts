@@ -54,6 +54,7 @@ export async function requestCanvasText(options: {
     applyAndSave(text: string, receipt: CanvasImageReceipt): Promise<unknown>;
     onProgressText?: (text: string) => void;
     deferConfirm?: () => boolean;
+    canRetryFailure?: Parameters<typeof runCanvasImageTask>[0]["canRetryFailure"];
 }) {
     options.signal?.throwIfAborted();
     if (!options.previous) requireModelConfigured(options.config, "text", options.config.model || options.config.textModel);
@@ -63,6 +64,7 @@ export async function requestCanvasText(options: {
     let result = "", observedTaskId = "";
     try { await runCanvasImageTask({
         host, scope: options.scope, previous: options.previous, signal: options.signal, retry: options.retry, recoverOnly: options.recoverOnly, deferConfirm: options.deferConfirm,
+        canRetryFailure: options.canRetryFailure,
         prepare: async () => {
             requireModelConfigured(config, "text", config.model || config.textModel);
             const channel = resolveModelRequestConfig(config, config.model || config.textModel);

@@ -52,9 +52,16 @@ export function ProductVariantManager({ ctx, onChange, onClose }: {
             onClose();
         } catch (reason) { setError(reason instanceof Error ? reason.message : "变体保存未完成，请重试。"); }
     };
-    return <Modal title="变体管理" open={active} onCancel={onClose} footer={null} width={1080} centered destroyOnHidden>
-        <div data-canvas-no-zoom onPointerDown={event => event.stopPropagation()} onWheel={event => event.stopPropagation()} style={{ color: ctx.theme.node.text }}>
-            <div className={styles.layout}>
+    return <Modal title="变体管理" open={active} onCancel={onClose} width={1080} centered destroyOnHidden
+        styles={{ body: { display: "flex", flexDirection: "column", overflow: "hidden" } }}
+        footer={<div data-canvas-no-zoom onPointerDown={event => event.stopPropagation()} onWheel={event => event.stopPropagation()} style={{ color: ctx.theme.node.text }}>
+            {error ? <p role="alert" className="mb-2 text-left text-xs text-red-600">{error}</p> : null}
+            <div className={styles.footer}>
+                <span className="mr-auto text-xs opacity-60">共 {draft.variants.length} 个变体 · 已选 {draft.variants.filter(variant => variant.enabled).length} 个</span>
+                <Button onClick={onClose}>取消</Button><Button type="primary" onClick={save}>保存</Button>
+            </div>
+        </div>}>
+            <div className={styles.layout} data-canvas-no-zoom onPointerDown={event => event.stopPropagation()} onWheel={event => event.stopPropagation()} style={{ color: ctx.theme.node.text }}>
                 <section aria-label="产品图片选择" className={styles.images}>
                     <Segmented block aria-label="变体创建方式" value={mode}
                         options={[{ label: "一图一个变体", value: "single" }, { label: "多图一个变体", value: "group" }]}
@@ -168,11 +175,5 @@ export function ProductVariantManager({ ctx, onChange, onClose }: {
                     </div>
                 </section>
             </div>
-            {error ? <p role="alert" className="mt-3 text-xs text-red-600">{error}</p> : null}
-            <div className={styles.footer}>
-                <span className="mr-auto text-xs opacity-60">共 {draft.variants.length} 个变体 · 已选 {draft.variants.filter(variant => variant.enabled).length} 个</span>
-                <Button onClick={onClose}>取消</Button><Button type="primary" onClick={save}>保存</Button>
-            </div>
-        </div>
     </Modal>;
 }

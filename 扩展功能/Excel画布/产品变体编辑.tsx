@@ -135,9 +135,10 @@ export function ProductVariantEditor({ ctx, onChange, tokens }: {
             ) : null}
             <AnimatePresence>{managing ? <ProductVariantManager key={ctx.node.id} ctx={ctx} onChange={onChange} onClose={() => setManaging(false)} /> : null}</AnimatePresence>
             <Modal title={picking === "shared" ? "共用图片" : `${target ? variantLabel(target) : ""} · 分配图片`} open={Boolean(picking)} onCancel={() => setPicking(null)}
-                footer={null} destroyOnHidden width={640}>
-                <div className="guan-scroll-region max-h-[60vh] space-y-3 overflow-y-auto">
-                    {!images.length ? <p>请先上传产品主图。</p> : <div className="grid grid-cols-3 gap-3 sm:grid-cols-4">{images.map((image, index) => {
+                classNames={{ body: "guan-scroll-region max-h-[60vh]" }}
+                footer={<div className="flex items-center justify-between gap-3 border-t pt-3 text-sm"><span>已选 {selectedIds.length} 张</span><Button type="primary" onClick={() => setPicking(null)}>完成</Button></div>}
+                destroyOnHidden width={640}>
+                {!images.length ? <p>请先上传产品主图。</p> : <div className="grid grid-cols-3 gap-3 sm:grid-cols-4">{images.map((image, index) => {
                         const checked = selectedIds.includes(image.id);
                         return <div key={image.id} className="min-w-0 space-y-1">
                             <button type="button" aria-label={`选择图片 ${image.name}`} aria-pressed={checked} onClick={() => choose(image.id, !checked)} className={`relative grid aspect-square w-full overflow-hidden rounded-lg border-2 transition-colors motion-reduce:transition-none ${checked ? "border-blue-500 bg-blue-500/10" : "border-transparent bg-black/[.04]"}`}>
@@ -148,9 +149,7 @@ export function ProductVariantEditor({ ctx, onChange, tokens }: {
                             <p className="truncate text-xs" title={image.name}>{image.name}</p>
                             {picking !== "shared" && checked ? <button type="button" className="text-xs" onClick={() => { if (picking) edit(picking, item => ({ ...item, primaryImageId: image.id })); }}>{target?.primaryImageId === image.id ? "主参考图" : "设为主参考图"}</button> : null}
                         </div>;
-                    })}</div>}
-                    <div className="flex items-center justify-between gap-3 border-t pt-3 text-sm"><span>已选 {selectedIds.length} 张</span><Button type="primary" onClick={() => setPicking(null)}>完成</Button></div>
-                </div>
+                })}</div>}
             </Modal>
             <Modal title="删除这个变体？" centered open={Boolean(removing)} onCancel={() => setRemoving(null)} okText="删除变体" cancelText="取消" okButtonProps={{ danger: true }}
                 onOk={() => { change(items => items.filter(item => item.id !== removing)); setRemoving(null); }}>

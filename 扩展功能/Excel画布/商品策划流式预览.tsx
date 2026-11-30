@@ -6,6 +6,7 @@ import { productPlanningPreviewText, readProductPlanningPreview } from "./商品
 import type { ProductVariantMetadata } from "./产品变体规则";
 import { imageReferenceCatalog, type ImageReferenceLabel } from "./图片引用标签规则";
 import { ImageReferenceText } from "./图片引用标签";
+import { PRODUCT_OUTLINE_SLOT } from "./商品策划分批";
 
 const noPreview = () => "";
 export function useProductPlanningText(node: CanvasNodeData) {
@@ -26,7 +27,8 @@ function PromptPreview({ chinese, english, images }: { chinese: string; english:
 
 export function ProductPlanningStreamPreview({ node }: { node: CanvasNodeData }) {
     const raw = useProductPlanningText(node);
-    const taskId = node.metadata?.gatewayGenerationTasks?.find(item => item.slotId === "product-image-plan")?.taskId;
+    const taskId = node.metadata?.gatewayGenerationTasks?.filter(item =>
+        item.slotId === "product-image-plan" || item.slotId === PRODUCT_OUTLINE_SLOT).at(-1)?.taskId;
     const snapshot = useMemo(() => ({ nodeId: node.id, taskId, raw }), [node.id, taskId, raw]);
     const deferred = useDeferredValue(snapshot);
     const plan = useMemo(() => readProductPlanningPreview(

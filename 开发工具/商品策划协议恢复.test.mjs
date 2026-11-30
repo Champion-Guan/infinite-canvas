@@ -34,6 +34,461 @@ function badPlan() {
         known: { chinese: '根据{{fact:brakes}}确认答案显示拨片。', english: 'Show the lever based on the confirmed answer {{fact:brakes}}.' } }];
     return result;
 }
+
+function batchOutline(count) {
+    const plan = planData();
+    const images = Array.from({length:count}, (_,i) => {
+        const {prompt, variants, ...image} = plan.images[0];
+        return {...image,key:`plan-${i}`,designDirection:'无字商品核款图，保持参考图配色与留白'};
+    });
+    return {...plan, images, confirmations:[]};
+}
+const batchPatch = (start,end) => ({prompts:Array.from({length:end-start}, (_,i) => ({
+    key:`plan-${start+i}`,variantId:null,prompt:{segments:[body],designSegments:[design],conditions:[]},
+}))});
+const framing = { chinese:'以俯拍柔光表现织物纹理。', english:'Use overhead soft light to bring out the fabric texture.' };
+const sharedBatch = (start,end) => ({prompts:batchPatch(start,end).prompts.map(item => ({
+    ...item, variantSlots:{segments:[0],designSegments:[]},
+    prompt:{...item.prompt, segments:[{chinese:`${body.chinese}\n`,english:`${body.english}\n`}, framing]},
+}))});
+const variantPatch = (key,variantId) => ({key, variantId, patch:{segments:{0:{
+    chinese:`仅使用 ${variantId}.jpg 的真实款式与纹样。`, english:`Use only the actual design and pattern visible in ${variantId}.jpg.`,
+}}, designSegments:{}}});
+
+const requestData = request => JSON.parse(request.messages[1].content[0].text);
+const sharedResponse = (request, imageCount, rewrite, full) => {
+    const data = requestData(request);
+    if (!data.targets) return batchOutline(imageCount);
+    if (data.targets[0].variantId === null) return {prompts:data.targets.map(({key}) => {
+        const index = Number(key.slice(5));
+        return sharedBatch(index,index+1).prompts[0];
+    })};
+    if (data.images[0].variantSlots) return {prompts:data.targets.map(({key,variantId}) =>
+        key === rewrite?.key && variantId === rewrite.variantId ? {...rewrite,rewrite:true} : variantPatch(key,variantId))};
+    assert.deepEqual(data.targets,[rewrite]);
+    return {prompts:[full]};
+};
+function configureVariants(f, ids) {
+    const {image,variant} = variantFixture();
+    Object.assign(f.parameter.metadata, {
+        productImagePlan: undefined, productVariants:ids.map((id,index)=>variant(id,`款式${index+1}`)),
+        productMainImages:ids.map(id=>image(id,`${id}.jpg`)),
+    });
+}
+
+test('17张图和6个变体：九组并行，一次点击组装102份；断线原任务续跑，仅特殊图重写', {timeout:10000}, async () => {
+    const ids = ['item-a', 'item-b', 'item-c', 'item-d', 'item-e', 'item-f'];
+    const rewrite = {key:'plan-0',variantId:'item-f'};
+    const full = {...batchPatch(0,1).prompts[0], ...rewrite, prompt:{
+        segments:[{chinese:'独立用 item-f.jpg 展示扣合及折叠机构。', english:'Show the clasp and folding action based exclusively on item-f.jpg.'}],
+        designSegments:[design],conditions:[],
+    }};
+    const allStarted = Promise.withResolvers(), firstPatchStarted = Promise.withResolvers();
+    const bases = new Set();
+    let interruptedTask, interruptedRequest;
+    const firstSlot = 'product-image-plan-group:1';
+    const f = fixture(request => sharedResponse(request,17,rewrite,full), {
+        async beforeApply(_index, request, _current, taskId) {
+            const data = requestData(request), slot = request.scope.slotId;
+            if (!data.targets) return;
+            if (data.targets[0].variantId === null) {
+                bases.add(slot);
+                if (bases.size === 9) allStarted.resolve();
+                await (slot === firstSlot ? allStarted.promise : firstPatchStarted.promise);
+            } else if (slot === firstSlot && data.images[0].variantSlots && !interruptedTask) {
+                assert.equal(bases.size,9);
+                interruptedTask = taskId;
+                interruptedRequest = request;
+                firstPatchStarted.resolve();
+                throw Object.assign(Error('差异稿连接中断'), {code:'generation_connection_unknown'});
+            }
+        },
+        resumeTask(_index, request) {
+            if (interruptedRequest && request.scope.slotId === firstSlot && requestData(request).images[0].variantSlots) {
+                assert.equal(request.previous.taskId,interruptedTask);
+                assert.deepEqual(request.messages,interruptedRequest.messages);
+                return interruptedTask;
+            }
+        },
+    });
+    configureVariants(f,ids);
+    const progress = [];
+    await f.run({batched:true,onRepairProgress:value=>progress.push(value)});
+    assert.equal(f.requests.length,21, '整套规划、9 组底稿和差异稿、单图重写及原身份恢复');
+    assert.equal(f.operations.length,1);
+    assert.deepEqual(progress.at(-1),{total:102,completed:102,base:{total:17,completed:17}});
+    assert.ok(progress.some(({base,completed}) => base?.completed > 0 && completed === 0));
+    assert.match(f.requests[0].messages[0].content,/共用规则只放整套概览/);
+    assert.ok(progress.every(({total,completed}) => total === 102 && completed >= 0));
+    assert.ok(progress.every(({completed},i) => i === 0 || completed >= progress[i-1].completed));
+    assert.ok(f.phases.includes('writing-base'));
+    assert.ok(f.phases.includes('writing-variants'));
+    const cards = f.nodes.flatMap(node => node.metadata.productImagePrompt ? [node.metadata.productImagePrompt] : []);
+    assert.equal(cards.length,17);
+    for (const card of cards) for (const id of ids) {
+        const pair = card.variants[id];
+        for (const other of ids) assert.equal(pair.chinese.includes(`${other}.jpg`),other === id);
+        assert.ok(pair.english.includes(`${id}.jpg`));
+        assert.ok(pair.english.endsWith(design.english));
+        assert.equal(pair.english.includes(framing.english),card.key !== rewrite.key || id !== rewrite.variantId);
+        if (card.key !== rewrite.key || id !== rewrite.variantId) assert.ok(pair.english.includes(`.\n${framing.english}`));
+    }
+    const recovery = f.loader.load('Excel画布/商品策划恢复入口.ts').productPlanningRecovery;
+    assert.equal(recovery(f.parameter),undefined);
+});
+
+test('六组遇到上游429后自动降低新请求并发；一次启动仍全部落卡', {timeout:10000}, async () => {
+    const allStarted = Promise.withResolvers();
+    let bases = 0, had429 = false, active = 0, peak = 0;
+    const f = fixture(request => sharedResponse(request,12),{
+        async beforeApply(_index,request) {
+            const data = requestData(request);
+            if (!data.targets) return;
+            if (data.targets[0].variantId === null && bases < 6) {
+                if (++bases === 6) allStarted.resolve();
+                await allStarted.promise;
+                if (request.scope.slotId.endsWith(':1')) {
+                    had429 = true;
+                    throw Object.assign(Error('限流'),{status:429,code:'generation_retryable_failure'});
+                }
+                return;
+            }
+            assert.equal(had429,true);
+            peak = Math.max(peak,++active);
+            await new Promise(resolve=>setTimeout(resolve,40));
+            active--;
+        },
+    });
+    configureVariants(f,['red','blue','green','white','black','purple']);
+    await f.run({batched:true});
+    assert.equal(had429,true);
+    assert.ok(peak > 1 && peak <= 3, `限流后在途 ${peak}`);
+    assert.equal(f.operations.length,1);
+    assert.equal(f.parameter.metadata.productImagePlan.imageCount,12);
+});
+
+test('一组结果不明时其余组照常保存，继续策划只取未完成那组的原任务', async () => {
+    const slot = 'product-image-plan-group:2';
+    let stalledTask, resuming = false;
+    const f = fixture(request => sharedResponse(request,3),{
+        beforeApply(_index,request,_current,taskId) {
+            if (!resuming && request.scope.slotId === slot && requestData(request).targets[0].variantId) {
+                stalledTask = taskId;
+                throw Object.assign(Error('上游结果未核实'),{code:'generation_result_unknown'});
+            }
+        },
+        resumeTask(_index,request) {
+            if (resuming) {
+                assert.equal(request.scope.slotId,slot);
+                assert.equal(request.previous.taskId,stalledTask);
+                return stalledTask;
+            }
+        },
+    });
+    configureVariants(f,['red','blue','green','white','black','purple']);
+    await assert.rejects(f.run({batched:true}), /上游结果未核实/);
+    assert.equal(f.requests.length,5);
+    assert.equal(f.operations.length,0);
+    const recovery = f.loader.load('Excel画布/商品策划恢复入口.ts').productPlanningRecovery;
+    assert.deepEqual(recovery(f.parameter).progress,{total:18,completed:12,base:{total:3,completed:3}});
+    resuming = true;
+    await f.run({batched:true});
+    assert.equal(f.requests.length,6);
+    assert.equal(f.operations.length,1);
+    assert.equal(recovery(f.parameter),undefined);
+});
+
+test('自适应按图片和变体工作量分组，切片稳定并给中转留出余量', () => {
+    const {productPlanningGroups} = variantModules().load('Excel画布/商品策划分批.ts');
+    const outline = batchOutline(17);
+    const groups = (count, value = outline) => productPlanningGroups(JSON.stringify(value),count);
+    const legacy = groups(undefined);
+    const adaptive = groups(6);
+    assert.equal(groups(0).length,2);
+    assert.equal(groups(2,batchOutline(3)).length,1);
+    assert.equal(groups(20,batchOutline(40)).length,12);
+    assert.equal(adaptive.length,9);
+    assert.equal(Math.max(...legacy.map(group => group.keys.size)),3);
+    assert.equal(Math.max(...adaptive.map(group => group.keys.size)),2);
+    assert.deepEqual(adaptive.flatMap(group => [...group.keys]).sort(), outline.images.map(image=>image.key).sort());
+    const saved = structuredClone(outline);
+    saved.images[0].prompt = {segments:[body]};
+    saved.images[0].variants = {red:{segments:[body]}};
+    assert.deepEqual(groups(6,saved),adaptive);
+    for (const image of saved.images) image.designDirection = '重点构图'.repeat(200);
+    assert.equal(groups(6,saved).length,12);
+});
+
+test('首轮由程序保留待确认定义和用户答案，只采用模型提供的新图片关联', async () => {
+    const outline = batchOutline(2);
+    outline.pendingFacts = [' ', '\n', {...confirmation, question:'是否附带原装包装？'}];
+    outline.confirmations = [{...confirmation, label:'误改标题', question:'误改问题', scope:'variant', imageKeys:['plan-1']}];
+    const draft = batchPatch(0,2);
+    const f = fixture([outline,draft],{
+        beforeRequest(index,request) {
+            if (!index) return assert.match(request.messages[0].content,/只返回.*原ID/);
+            const data = requestData(request);
+            assert.deepEqual(data.confirmations,[{...confirmation,imageKeys:['plan-1']}]);
+            assert.equal(data.confirmationInputs[0].answers[0].value,'yes');
+            assert.deepEqual(data.confirmationInputs[0].imageKeys,['plan-1']);
+        },
+    });
+    const {confirmationAnswer, confirmationAnswerPatch} = f.loader.load('Excel画布/商品待确认规则.ts');
+    const metadata = f.parameter.metadata;
+    Object.assign(metadata, confirmationAnswerPatch(metadata, confirmation, undefined, {value:'yes'}));
+    await f.run({batched:true});
+    assert.equal(f.requests.length,2);
+    assert.equal(f.operations.length,1);
+    assert.deepEqual(f.parameter.metadata.productImagePlan.confirmations[0],{...confirmation,imageKeys:['plan-1']});
+    assert.deepEqual(f.parameter.metadata.productImagePlan.pendingFacts,['是否附带原装包装？']);
+    assert.equal(confirmationAnswer(f.parameter.metadata, confirmation)?.value,'yes');
+});
+
+test('缺省关联仅沿用仍存在的编号，未知关联与不完整的新定义仍拒绝', () => {
+    const load = variantModules().load;
+    const {productPlanningOutline} = load('Excel画布/商品策划分批.ts');
+    const {parseProductImagePlan} = load('Excel画布/商品提示词规则.ts');
+    const outline = batchOutline(2);
+    outline.confirmations = undefined;
+    const saved = {...confirmation,imageKeys:['plan-0','retired']};
+    const normalize = () => JSON.parse(productPlanningOutline(JSON.stringify(outline),parseProductImagePlan,false,[saved]));
+    assert.deepEqual(normalize().confirmations,[{...saved,imageKeys:['plan-0']}]);
+    outline.confirmations = [{id:confirmation.id,imageKeys:['not-an-image']}];
+    assert.throws(normalize,/待确认/);
+    outline.confirmations = [{id:'new-fact',imageKeys:['plan-0']}];
+    assert.throws(normalize,/待确认/);
+});
+
+test('无变体的大方案也并行写全文，一次保存所有提示词卡片', async () => {
+    let active = 0, peak = 0;
+    const f = fixture(request => {
+        const data = requestData(request);
+        if (!data.targets) return batchOutline(17);
+        return {prompts:data.targets.map(({key,variantId}) => {
+            assert.equal(variantId,null);
+            const index = Number(key.slice(5));
+            return batchPatch(index,index+1).prompts[0];
+        })};
+    },{
+        async beforeApply(_index,request) {
+            if (!requestData(request).targets) return;
+            peak = Math.max(peak, ++active);
+            await new Promise(resolve=>setTimeout(resolve,30));
+            active--;
+        },
+    });
+    f.parameter.metadata.productImagePlan = undefined;
+    await f.run({batched:true});
+    assert.equal(peak,2);
+    assert.equal(f.requests.length,3);
+    assert.equal(f.operations.length,1);
+    assert.equal(f.parameter.metadata.productImagePlan.imageCount,17);
+});
+
+test('差异稿不能漏掉产品段落、覆盖共用摄影或返回其他变体', () => {
+    const {productPlanningOutline, productPlanningBatch} = variantModules().load('Excel画布/商品策划分批.ts');
+    const outline = productPlanningOutline(JSON.stringify(batchOutline(1)), () => {}, true);
+    const base = productPlanningBatch(outline, ['red']);
+    const checkpoint = base.merge(JSON.stringify(sharedBatch(0,1)));
+    const batch = productPlanningBatch(checkpoint,['red']);
+    assert.equal(batch.completed,0);
+    const entry = variantPatch('plan-0','red');
+    assert.throws(() => batch.merge(JSON.stringify({prompts:[{...entry, patch:{}}]})), /完整提示词/);
+    assert.throws(() => batch.merge(JSON.stringify({prompts:[{...entry, patch:{segments:{...entry.patch.segments, 1:framing}}}]})), /完整提示词/);
+    assert.throws(() => batch.merge(JSON.stringify({prompts:[{...entry, variantId:'blue'}]})), /完整提示词/);
+    assert.equal(productPlanningBatch(batch.merge(JSON.stringify({prompts:[entry]})),['red']).completed,1);
+});
+
+test('已有的逐款全文任务沿用旧请求源和进度，不切换到底稿模式', async () => {
+    const {image,variant} = variantFixture();
+    const f = fixture([{prompts:[batchPatch(0,1).prompts[0], {...batchPatch(0,1).prompts[0],variantId:'red'}]}]);
+    const metadata = f.parameter.metadata;
+    metadata.productImagePlan = undefined;
+    metadata.productVariants = [variant('red','红色')];
+    metadata.productMainImages = [image('red','red.jpg')];
+    const {productPlanningRequestKey} = f.loader.load('Excel画布/商品策划协议恢复.ts');
+    const {productPlanningOutline,PRODUCT_OUTLINE_OUTPUT,PRODUCT_BATCH_ROLE} = f.loader.load('Excel画布/商品策划分批.ts');
+    const {PRODUCT_PLANNING_OUTPUT} = f.loader.load('Excel画布/商品视觉策划指令.ts');
+    const {imagePlanningSystemPrompt} = f.loader.load('系统提示词/分类提示词规则.ts');
+    const {productPlanningRequirements} = f.loader.load('Excel画布/商品策划任务规则.ts');
+    const {confirmationPlanInputs} = f.loader.load('Excel画布/商品待确认提示词.ts');
+    const promptSnapshot = JSON.stringify(f.prompts.map(node => [node.id,f.rules.promptDocument(node),node.metadata.productPromptRetired]));
+    const requestKey = await productPlanningRequestKey([
+        f.rules.planningFingerprint(metadata), JSON.stringify(confirmationPlanInputs(metadata)), promptSnapshot,
+        imagePlanningSystemPrompt({imageModel:'synthetic-image', model:'synthetic-text'}), PRODUCT_PLANNING_OUTPUT,
+        PRODUCT_OUTLINE_OUTPUT, PRODUCT_BATCH_ROLE, productPlanningRequirements(metadata),
+    ]);
+    const task = {slotId:'product-image-plan-outline',taskId:'task-1'};
+    Object.assign(metadata,{
+        gatewayGenerationTasks:[task],
+        gatewayGenerationReceipts:[{taskId:task.taskId,responseHash:'original-hash'}],
+        productPlanningTaskSources:{[task.slotId]:requestKey},
+        productPlanningCandidate:{...task,requestKey,issues:[],batches:{total:2,completed:0},
+            response:productPlanningOutline(JSON.stringify(batchOutline(1)),()=>{})},
+    });
+    await f.run({batched:true});
+    assert.equal(f.requests.length,1);
+    assert.deepEqual(JSON.parse(f.requests[0].messages[1].content[0].text).targets.map(x=>x.variantId),[null,'red']);
+    assert.equal(f.operations.length,1);
+});
+
+test('升级前的六组策划恢复时保留原分组及请求ID', async () => {
+    const ids = ['red','blue','green','white','black','purple'];
+    const f = fixture(request => sharedResponse(request,17), {
+        resumeTask(_index,request) {
+            if (request.scope.slotId !== 'product-image-plan-group:1' || requestData(request).targets[0].variantId) return;
+            assert.equal(request.previous.taskId,'task-in-flight');
+            assert.deepEqual(requestData(request).targets.map(item=>item.key),['plan-0','plan-1']);
+            return 'task-in-flight';
+        },
+    });
+    configureVariants(f,ids);
+    const metadata = f.parameter.metadata;
+    const {productPlanningRequestKey} = f.loader.load('Excel画布/商品策划协议恢复.ts');
+    const {productPlanningOutline,PRODUCT_OUTLINE_OUTPUT,PRODUCT_BATCH_ROLE,PRODUCT_SHARED_BASE_ROLE,PRODUCT_VARIANT_PATCH_ROLE} =
+        f.loader.load('Excel画布/商品策划分批.ts');
+    const {PRODUCT_PLANNING_OUTPUT} = f.loader.load('Excel画布/商品视觉策划指令.ts');
+    const {imagePlanningSystemPrompt} = f.loader.load('系统提示词/分类提示词规则.ts');
+    const {productPlanningRequirements} = f.loader.load('Excel画布/商品策划任务规则.ts');
+    const {confirmationPlanInputs} = f.loader.load('Excel画布/商品待确认提示词.ts');
+    const shared = await productPlanningRequestKey([
+        f.rules.planningFingerprint(metadata), JSON.stringify(confirmationPlanInputs(metadata)),
+        JSON.stringify(f.prompts.map(node => [node.id,f.rules.promptDocument(node),node.metadata.productPromptRetired])),
+        imagePlanningSystemPrompt({imageModel:'synthetic-image',model:'synthetic-text'}), PRODUCT_PLANNING_OUTPUT,
+        PRODUCT_OUTLINE_OUTPUT, PRODUCT_BATCH_ROLE, productPlanningRequirements(metadata), PRODUCT_SHARED_BASE_ROLE, PRODUCT_VARIANT_PATCH_ROLE,
+    ]);
+    const requestKey = await productPlanningRequestKey([shared,'parallel-image-groups-v1']);
+    const outline = {slotId:'product-image-plan-outline',taskId:'task-outline'};
+    const pending = {slotId:'product-image-plan-group:1',taskId:'task-in-flight'};
+    Object.assign(metadata,{
+        gatewayGenerationTasks:[outline,pending],
+        gatewayGenerationReceipts:[{taskId:outline.taskId,responseHash:'original-hash'}],
+        productPlanningTaskSources:{[outline.slotId]:requestKey,[pending.slotId]:requestKey},
+        productPlanningCandidate:{...outline,requestKey,issues:[],batches:{total:102,completed:0},
+            response:productPlanningOutline(JSON.stringify(batchOutline(17)),()=>{},true)},
+    });
+    await f.run({batched:true});
+    assert.equal(f.requests.length,12);
+    assert.equal(new Set(f.requests.map(value=>value.scope.slotId)).size,6);
+    assert.equal(f.operations.length,1);
+});
+
+test('一次点击自动定方案和分批写正文；每批确认保存后才提下一批', async () => {
+    const f = fixture([batchOutline(12),batchPatch(0,10),batchPatch(10,12)], {
+        beforeRequest(index,request,current) {
+            const content=JSON.parse(request.messages[1].content[0].text);
+            if (!index) {
+                assert.match(request.messages[0].content,/不写任何最终双语提示词/);
+                assert.ok(content.previousImages);
+                return;
+            }
+            assert.deepEqual(content.targets.map(target=>target.key),
+                batchPatch(...(index===1 ? [0,10] : [10,12])).prompts.map(item=>item.key));
+            const before=current.snapshots.at(-1);
+            assert.equal(before.persisted,true);
+            assert.equal(before.nodes[0].metadata.productPlanningCandidate.batches.completed,index===1?0:10);
+            assert.equal(current.operations.length,0);
+        },
+    });
+    f.parameter.metadata.productImagePlan = undefined;
+    const progress=[];
+    await f.run({batched:true,onRepairProgress:value=>progress.push(value)});
+    assert.deepEqual(f.requests.map(value=>value.scope.slotId),['product-image-plan-outline','product-image-plan-batch','product-image-plan-batch']);
+    assert.deepEqual(progress,[{total:12,completed:0},{total:12,completed:10},{total:12,completed:12}]);
+    assert.equal(f.operations.length,1);
+    assert.equal(f.parameter.metadata.productImagePlan.imageCount,12);
+    assert.equal(f.parameter.metadata.productPlanningCandidate,undefined);
+    assert.equal(f.phases.at(-1),'ready');
+});
+
+test('一次点击后续批次断线会自动恢复原任务，不重发提纲或已写正文', async () => {
+    let interruptedTask;
+    const f=fixture([batchOutline(12),batchPatch(0,10),batchPatch(10,12)],{
+        beforeApply(index, _request, current) {
+            if (index === 2) {
+                interruptedTask = current.parameter.metadata.gatewayGenerationTasks.at(-1).taskId;
+                throw Object.assign(Error('模拟提交后连接中断'), {code:'generation_connection_unknown'});
+            }
+        },
+        resumeTask(index, request) {
+            if (index === 3) {
+                assert.equal(request.previous.taskId, interruptedTask);
+                assert.equal(f.parameter.metadata.productPlanningCandidate.batches.completed,10);
+                assert.equal(f.operations.length,0);
+                return interruptedTask;
+            }
+        },
+    });
+    f.parameter.metadata.productImagePlan=undefined;
+    await f.run({batched:true});
+    assert.ok(f.phases.includes('reconnecting'));
+    assert.equal(f.requests.length,4);
+    assert.deepEqual(JSON.parse(f.requests.at(-1).messages[1].content[0].text).targets.map(x=>x.key),['plan-10','plan-11']);
+    assert.equal(f.operations.length,1);
+});
+
+test('同一图片的通用与各变体正文单独分配，已交付项不重写', () => {
+    const {productPlanningOutline, productPlanningBatch} = variantModules().load('Excel画布/商品策划分批.ts');
+    const snapshot = productPlanningOutline(JSON.stringify(batchOutline(3)), () => {});
+    const batch = productPlanningBatch(snapshot, ['red', 'blue']);
+    assert.equal(batch.total, 9);
+    assert.deepEqual(batch.scope.slice(0,3).map(({key,variantId}) => [key,variantId]), [
+        ['plan-0',null],['plan-0','red'],['plan-0','blue'],
+    ]);
+    const red = {...batchPatch(0,1).prompts[0], variantId:'red'};
+    assert.throws(() => batch.merge(JSON.stringify({prompts:[red,{...red, variantId:'unselected'}]})), /完整提示词/);
+    const next = productPlanningBatch(batch.merge(JSON.stringify({prompts:[red]})), ['red', 'blue']);
+    assert.equal(next.completed, 1);
+    assert.ok(next.scope.some(item => item.key === red.key && item.variantId === 'blue'));
+    assert.ok(!next.scope.some(item => item.key === red.key && item.variantId === 'red'));
+});
+
+test('最终卡片保存失败后自动完成保存，不重新请求或重复建卡', async () => {
+    let failed = false;
+    const f = fixture([batchOutline(3), batchPatch(0,3)], {
+        save(_count, current) {
+            if (!failed && current.operations.length) { failed = true; return false; }
+            return true;
+        },
+    });
+    f.parameter.metadata.productImagePlan = undefined;
+    await f.run({batched:true});
+    assert.equal(failed, true);
+    assert.ok(f.phases.includes('reconnecting'));
+    assert.equal(f.requests.length, 2);
+    assert.equal(f.operations.length, 1);
+    assert.equal(f.phases.at(-1), 'ready');
+});
+
+test('不能确认上游是否已完成时，不自动提交新批次', async () => {
+    const f = fixture([batchOutline(3)], {
+        beforeApply(index) {
+            if (index === 1) throw Object.assign(Error('上游结果未核实'), {code:'generation_result_unknown'});
+        },
+    });
+    f.parameter.metadata.productImagePlan = undefined;
+    await assert.rejects(f.run({batched:true}), /上游结果未核实/);
+    assert.equal(f.requests.length, 2);
+    assert.equal(f.operations.length, 0);
+    assert.equal(f.phases.includes('reconnecting'), false);
+});
+
+test('上游明确限流时自动补跑当前批，不重跑提纲', async () => {
+    const f = fixture([batchOutline(3), batchPatch(0,3)], {
+        beforeApply(index, request) {
+            if (index !== 1) return;
+            assert.equal(request.canRetryFailure({reason:'upstream_http_error',result:{status:429}}, false), true);
+            assert.equal(request.canRetryFailure({reason:'upstream_http_error',result:{status:504}}, false), false);
+            throw Object.assign(Error('限流'), {code:'generation_retryable_failure'});
+        },
+    });
+    f.parameter.metadata.productImagePlan = undefined;
+    await f.run({batched:true});
+    assert.deepEqual(f.requests.map(request => request.scope.slotId),
+        ['product-image-plan-outline','product-image-plan-batch','product-image-plan-batch']);
+    assert.equal(f.operations.length, 1);
+});
+
 function fixture(responses, hooks = {}) {
     const base = variantFixture();
     Object.assign(base.parameter.metadata, { productPlatform: '未指定', productVariants: undefined, productSharedImageIds: undefined,
@@ -83,10 +538,11 @@ function fixture(responses, hooks = {}) {
             }
             taskSequence = Math.max(taskSequence, ...(f.parameter.metadata.gatewayGenerationTasks || [])
                 .map(task => Number(task.taskId.match(/^task-(\d+)$/)?.[1]) || 0));
-            const taskId = request.recoverOnly ? request.previous.taskId : `task-${++taskSequence}`;
-            if (!request.recoverOnly) await request.recordTask({ slotId: request.scope.slotId, taskId });
-            await hooks.beforeApply?.(index, request, f);
-            const response = responses[responseIndex++];
+            const resumedTask = hooks.resumeTask?.(index, request);
+            const taskId = resumedTask || (request.recoverOnly ? request.previous.taskId : `task-${++taskSequence}`);
+            if (!request.recoverOnly && !resumedTask) await request.recordTask({ slotId: request.scope.slotId, taskId });
+            await hooks.beforeApply?.(index, request, f, taskId);
+            const response = typeof responses === 'function' ? responses(request) : responses[responseIndex++];
             assert.ok(response, '不得额外发送未预期的模型请求');
             await request.applyAndSave(typeof response === 'string' ? response : JSON.stringify(response),
                 { taskId, responseHash: `synthetic-result-hash-${taskId}` });
@@ -101,6 +557,7 @@ function fixture(responses, hooks = {}) {
         metadata: { status: 'success', productImagePrompt: { ...image, parameterId: base.parameter.id, generatedSignature: 'old' } },
     }));
     const configs = prompts.map(prompt => ({ id: `config-${prompt.id}`, type: 'config', title: `${prompt.title} · 生图`,
+        position: { x: 1000, y: prompt.position.y }, width: 300, height: 200,
         metadata: { productPromptConfigKey: prompt.id, model: 'chosen-image-model', count: 1 } }));
     const nodes = [base.parameter, ...prompts, ...configs], connections = prompts.flatMap((prompt, index) => [
         { id: `parameter-edge-${index}`, fromNodeId: base.parameter.id, toNodeId: prompt.id },

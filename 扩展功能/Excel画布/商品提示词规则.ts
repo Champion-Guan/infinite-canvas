@@ -101,6 +101,11 @@ function bilingual(value: unknown, path: string, requireDesign: boolean) {
     return { pair, copyLayout: design?.copyLayout };
 }
 
+export function validateProductPlanPrompt(value: unknown, confirmations: Confirmation[], imageKey: string) {
+    const { pair } = bilingual(value, `images.${imageKey}.prompt`, true);
+    validateConditionalTemplates(pair.chinese, pair.english, pair.conditionalTemplate, confirmations, imageKey);
+}
+
 export function parseProductImagePlan(response: string, variantIds: string[], options: { requireDesign?: boolean } = {}): ProductImagePlan {
     let input;
     try { input = JSON.parse(response.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "")); }

@@ -373,6 +373,7 @@ test("最终批量保存只放行当前产品的一次Zustand持久化", async (
         assertWorkbookSnapshot() {},
         currentWorkbookId: () => null,
         normalizeExcelCanvasTitles: state => state.projects,
+        recoverWorkbookProductIndex: state => state,
       },
       "@/扩展功能/产品/产品规则": { nextProductTitle: () => "测试产品" },
       "@/i18n": { default: { t: key => key } },

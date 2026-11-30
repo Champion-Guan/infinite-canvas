@@ -15,11 +15,12 @@ import { inheritedProductPlanningPatch } from "./商品策划副本规则";
 import { retryPlanningSave, useAutomaticPlanningSave } from "./策划自动保存";
 import { StatusDetails } from "../主题/状态详情";
 import type { ProductPlanningTask } from "./商品策划任务状态";
+import type { VariantRepairProgress } from "./商品策划协议恢复";
 
 export function ProductPlanningButton({ ctx, productId }: { ctx: CanvasNodeContext; productId: string }) {
     const [busy, setBusy] = useState(false), [error, setError] = useState("");
     const [phase, setPhase] = useState<TextTaskPhase | null>(null);
-    const [repairProgress, setRepairProgress] = useState<{ completed: number; total: number } | null>(null);
+    const [repairProgress, setRepairProgress] = useState<VariantRepairProgress | null>(null);
     const streamingText = useProductPlanningText(ctx.node);
     const inherited = inheritedProductPlanningPatch(ctx.node, productId);
     const recovery = inherited ? undefined : productPlanningRecovery(ctx.node);
@@ -50,7 +51,7 @@ export function ProductPlanningButton({ ctx, productId }: { ctx: CanvasNodeConte
             const { planProductImages } = await import("./商品策划请求");
             job.signal.throwIfAborted();
             await planProductImages(ctx, productId, job.signal, value => { if (controller.current === job && !job.signal.aborted) setPhase(value); },
-                { recoverOnly: recovery?.kind === "save" || recovery?.kind === "query", repairOnly: recovery?.kind === "repair",
+                { batched: true, recoverOnly: recovery?.kind === "save" || recovery?.kind === "query", repairOnly: recovery?.kind === "repair",
                     onRepairProgress: value => { if (controller.current === job && !job.signal.aborted) setRepairProgress(value); } });
             return false;
         } catch (error) {
@@ -67,6 +68,7 @@ export function ProductPlanningButton({ ctx, productId }: { ctx: CanvasNodeConte
         identity: recovery?.kind === "save" ? `${productId}:${ctx.node.id}:${recovery.taskId}` : "",
         busy, start: () => start(true),
     });
+    const progress = repairProgress ?? (recovery?.kind === "resume" ? recovery.progress : undefined);
     return <div className="min-w-0 shrink-0 text-right">
         <AppleActionButton onClick={busy ? () => { controller.current?.abort(); controller.current = null; setBusy(false); setPhase("stopped"); } : () => void start()}
             aria-label={busy ? runningAction.current ? "停止等待" : "取消策划" : actionLabel}
@@ -75,9 +77,10 @@ export function ProductPlanningButton({ ctx, productId }: { ctx: CanvasNodeConte
             {busy ? runningAction.current?.kind === "save" ? "自动保存中" : runningAction.current?.kind === "query" ? "查询原任务中" : "策划中" : actionLabel}{busy ? <X aria-hidden className="size-3" /> : null}
         </AppleActionButton>
         {phase ? <TextTaskStatus phase={phase === "requesting" && streamingText ? "streaming" : phase} kind="planning" compact /> : null}
-        {repairProgress && (busy || visibleError) ? <div className="mt-1 min-w-[112px] text-[11px] text-muted-foreground">
-            <div role="status" className="tabular-nums">变体提示词 {repairProgress.completed} / {repairProgress.total}</div>
-            <progress aria-label="变体提示词完成进度" value={repairProgress.completed} max={repairProgress.total}
+        {progress && progress.total > 0 && (busy || recovery?.kind === "resume" || visibleError) ? <div className="mt-1 min-w-[112px] text-[11px] text-muted-foreground">
+            {progress.base ? <div role="status" className="tabular-nums">底稿 {progress.base.completed} / {progress.base.total}</div> : null}
+            <div role="status" className="tabular-nums">{progress.base ? "变体正文" : "提示词"} {progress.completed} / {progress.total}</div>
+            <progress aria-label="提示词完成进度" value={progress.completed} max={progress.total}
                 className="mt-0.5 block h-1 w-full accent-current" />
         </div> : null}
         {!busy && (visibleError || recovery) ? <div className="mt-1 flex justify-end">

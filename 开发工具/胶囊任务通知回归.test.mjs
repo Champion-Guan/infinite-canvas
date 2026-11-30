@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { canvasTaskSummary } from '../扩展功能/产品/产品任务摘要.js';
 import { readCanvasCapsuleStatus } from '../扩展功能/产品/旧版产品胶囊状态.js';
+import * as batchCanvasActivity from '../扩展功能/画布生成/批量保存协调.ts';
 
 const require = createRequire(new URL('../.运行/3100源/画布副本/web/package.json', import.meta.url));
 const ts = require('typescript');
@@ -142,6 +143,7 @@ function capsuleFixture() {
     const doc = { get visibilityState() { return visibility; }, addEventListener() {}, removeEventListener() {} };
     const module = load('扩展功能/产品/顶部产品胶囊.tsx', {
         react, 'react/jsx-runtime': { jsx, jsxs: jsx },
+        '../画布生成/批量保存协调': batchCanvasActivity,
         '../存储界面/保存错误通知': { reportSaveFailure() {} },
         '../主题/状态详情': { StatusDetails: 'StatusDetails' },
         '@/stores/canvas/use-canvas-store': { useCanvasStore: select => select({ projects }) },
@@ -178,6 +180,39 @@ function capsuleFixture() {
         },
     };
 }
+
+test('批量节点延后保存时，相应产品仍显示黄色直到外层批次完成', () => {
+    const f = capsuleFixture();
+    const { beginBatchCanvasSave, finishBatchCanvasSave, completeBatchCanvasSave,
+        activeBatchCanvasProjects, subscribeBatchCanvasActivity } = batchCanvasActivity;
+    const snapshots = [];
+    const unsubscribe = subscribeBatchCanvasActivity(() => snapshots.push([...activeBatchCanvasProjects()]));
+    try {
+        assert.match(f.render(), /capsule-idle/);
+        const before = f.projects();
+        beginBatchCanvasSave('A');
+        assert.match(f.render(), /capsule-loading/);
+        assert.deepEqual(f.projects(), before);
+        f.active('B');
+        assert.match(f.render(), /capsule-idle/);
+        beginBatchCanvasSave('A');
+        assert.equal(finishBatchCanvasSave('A'), null);
+        completeBatchCanvasSave('A');
+        f.active('A');
+        assert.match(f.render(), /capsule-loading/);
+        assert.equal(finishBatchCanvasSave('A'), false);
+        assert.match(f.render(), /capsule-loading/);
+        completeBatchCanvasSave('A');
+        assert.match(f.render(), /capsule-idle/);
+        assert.deepEqual(snapshots, [['A'], []]);
+    } finally {
+        unsubscribe();
+        while (activeBatchCanvasProjects().has('A')) {
+            finishBatchCanvasSave('A');
+            completeBatchCanvasSave('A');
+        }
+    }
+});
 
 test('真实胶囊进入运行中产品时确认旧通知，任务结束后只显示新结果且不在render写入', () => {
     const f = capsuleFixture();

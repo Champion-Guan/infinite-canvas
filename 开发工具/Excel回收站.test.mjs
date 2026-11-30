@@ -57,6 +57,32 @@ function state() {
   } };
 }
 
+test('启动修复永久清理遗留的孤立索引，保留画布、导入记录和归属冲突保护', () => {
+  const original = state(), contract = original.guanWorkbooks.contract;
+  const book = contract.productSets[0], orphan = 'removed-product';
+  book.productIds.push(orphan);
+  assert.throws(() => ownership.assertWorkbookSnapshot(original), /异常/);
+  const restored = ownership.recoverWorkbookProductIndex(original);
+  ownership.assertWorkbookSnapshot(restored);
+  assert.deepEqual(Array.from(restored.guanWorkbooks.contract.productSets[0].productIds), ['product-a']);
+  assert.equal(book.productIds.at(-1), orphan);
+  assert.equal(restored.projects, original.projects);
+  assert.equal(restored.guanWorkbooks.contract.products, contract.products);
+  assert.equal(restored.guanWorkbooks.contract.importRecords, contract.importRecords);
+  assert.equal(ownership.recoverWorkbookProductIndex(restored), restored);
+  for (const protect of [
+    s => s.projects.push(project(orphan, 'book-a')),
+    s => s.deletedProjects.push({id:orphan,project:project(orphan, 'book-a')}),
+    s => s.guanWorkbooks.contract.tasks.push({id:'task',productId:orphan}),
+    s => s.guanWorkbooks.contract.productSets[0].productIds.push(orphan),
+  ]) {
+    const conflict = structuredClone(original);
+    protect(conflict);
+    assert.equal(ownership.recoverWorkbookProductIndex(conflict), conflict);
+    assert.throws(() => ownership.assertWorkbookSnapshot(conflict), /异常/);
+  }
+});
+
 test('工作簿删除后进入独立 Excel 回收站，完整保留关联数据', () => {
   const original = state(), planned = recycle.planWorkbookRecycle(original, 'book-a', '2026-10-27T00:00:00.000Z');
   assert.equal(planned.entry.workbook.source.fileName, '女装.xlsx');

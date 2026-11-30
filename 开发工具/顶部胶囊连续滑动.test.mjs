@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
+import * as batchCanvasActivity from '../扩展功能/画布生成/批量保存协调.ts';
 
 const require = createRequire(resolve('.运行/3100源/画布副本/web/package.json'));
 const ts = require('typescript');
@@ -78,6 +79,7 @@ function fixture(reduced = false) {
     };
     const imports = {
         react, 'react/jsx-runtime': { jsx, jsxs: jsx },
+        '../画布生成/批量保存协调': batchCanvasActivity,
         '@/stores/canvas/use-canvas-store': { useCanvasStore: select => select({ projects }) },
         '../本机存储/上游浏览器存储桥': { sqlitePreferences: { getItem: () => null, setItem: (...args) => writes.push(args) }, storageStatus: () => ({ state: 'ready' }) },
         '../存储界面/保存错误通知': { reportSaveFailure() {} },

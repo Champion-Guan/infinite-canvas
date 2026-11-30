@@ -272,7 +272,7 @@ test('已有无规划序号的套图使用原始创建顺序，拖动或整理�
     assert.deepEqual(layout(next, fixture.connections), next);
 });
 
-test('分配图片面板使用统一主按钮，完成文字不继承画布里的深色文本样式', () => {
+test('分配图片面板的选中数量和完成主按钮在独立页脚，只有图片列表滚动', () => {
     const h = harness({
         react: { useState: value => [value, () => {}] },
         'react/jsx-runtime': { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) },
@@ -288,6 +288,11 @@ test('分配图片面板使用统一主按钮，完成文字不继承画布里�
             getNodes: () => h.fixture.nodes, getConnections: () => h.fixture.connections }, onChange() {}, tokens: [],
     });
     const flat = item => item && typeof item === 'object' ? [item, ...[item.props?.children].flat(Infinity).flatMap(flat)] : [];
-    const done = flat(tree).find(item => item.type === 'Button' && item.props.children === '完成');
+    const picker = flat(tree).find(item => item.type === 'Modal' && item.props.width === 640);
+    const footer = flat(picker.props.footer);
+    const done = footer.find(item => item.type === 'Button' && item.props.children === '完成');
     assert.equal(done.props.type, 'primary');
+    assert.ok(footer.some(item => item.type === 'span' && item.props.children.join('') === '已选 0 张'));
+    assert.match(picker.props.classNames.body, /\bguan-scroll-region\b/);
+    assert.ok(flat(picker.props.children).every(item => item.type !== 'Button' || item.props.children !== '完成'));
 });

@@ -1,0 +1,26 @@
+diff --git a/web/src/stores/canvas/use-canvas-store.ts b/web/src/stores/canvas/use-canvas-store.ts
+index e02b86f..f45e32e 100644
+--- a/web/src/stores/canvas/use-canvas-store.ts
++++ b/web/src/stores/canvas/use-canvas-store.ts
+@@ -6,7 +6,7 @@ import { create } from "zustand";
+ import { persist, type PersistStorage, type StorageValue } from "zustand/middleware";
+ 
+ import { nanoid } from "nanoid";
+-import { assertWorkbookSnapshot, currentWorkbookId, normalizeExcelCanvasTitles, type ExcelWorkbooks } from "@/扩展功能/Excel/Excel产品归属";
++import { assertWorkbookSnapshot, currentWorkbookId, normalizeExcelCanvasTitles, recoverWorkbookProductIndex, type ExcelWorkbooks } from "@/扩展功能/Excel/Excel产品归属";
+ import { nextProductTitle } from "@/扩展功能/产品/产品规则";
+ import i18n from "@/i18n";
+ import { localForageStorage } from "@/lib/localforage-storage";
+@@ -72,9 +72,10 @@ const canvasStorage: PersistStorage<CanvasStore> = {
+             if (!value) return null;
+             parsed = JSON.parse(value) as StorageValue<CanvasStore>;
+         }
+-        assertWorkbookSnapshot(parsed.state);
++        const restored = recoverWorkbookProductIndex(parsed.state);
++        assertWorkbookSnapshot(restored);
+         queuedPersistState = parsed.state as PersistedCanvasState;
+-        return { ...parsed, state: { ...parsed.state, projects: normalizeExcelCanvasTitles(parsed.state).map(withCanvasAppearanceDefaults) } };
++        return { ...parsed, state: { ...parsed.state, ...restored, projects: normalizeExcelCanvasTitles(restored).map(withCanvasAppearanceDefaults) } };
+     },
+     setItem: (name, value) => {
+         const nextState = value.state as PersistedCanvasState;

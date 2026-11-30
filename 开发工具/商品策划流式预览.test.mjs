@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import * as previews from '../扩展功能/画布生成/文本临时显示.mjs';
+import { variantModules } from './产品变体生成夹具.mjs';
 
 const require = createRequire(new URL('../.运行/3100源/画布副本/web/package.json', import.meta.url));
 const ts = require('typescript');
@@ -16,7 +17,10 @@ function load(file, dependencies = {}) {
     }, module, module.exports);
     return module.exports;
 }
-const rules = load('扩展功能/Excel画布/商品策划预览规则.ts', { 'partial-json': require('partial-json') });
+const stages = variantModules().load('Excel画布/商品策划分批.ts');
+const rules = load('扩展功能/Excel画布/商品策划预览规则.ts', {
+    'partial-json': require('partial-json'), './商品策划分批': stages,
+});
 const data = {
     overview: { buyers: '家庭用户', sellingPoints: '真实结构', concerns: '尺寸', consistency: '保留三层', sequence: '主图、尺寸、场景' },
     style: '柔和日光', assumptions: ['参考照片为销售款'], pendingFacts: ['承重待确认'],
@@ -80,6 +84,17 @@ test('只显示原节点当前策划任务，忽略翻译、优化和过期任�
     } finally { previews.clearTextPreview(node.id, 'old'); previews.clearTextPreview(node.id, 'current'); }
 });
 
+test('首轮策划预览显示设计方向，无需等待正文批次', () => {
+    const node = {metadata: {gatewayGenerationTasks: [
+        {slotId: 'product-image-plan', taskId: 'older'},
+        {slotId: stages.PRODUCT_OUTLINE_SLOT, taskId: 'outline'},
+    ]}};
+    const text = '{"images":[{"name":"主视觉","designDirection":"双层票券、保留四边"}]}';
+    const streams = new Map([['outline',{slotId: stages.PRODUCT_OUTLINE_SLOT, text}]]);
+    assert.equal(rules.productPlanningPreviewText(node, streams), text);
+    assert.ok(rules.readProductPlanningPreview(text).images[0].fields.some(field => field.text === '双层票券、保留四边'));
+});
+
 function componentFixture(t, defer = value => value) {
     const subscriptions = [];
     const jsx = (type, props) => typeof type === 'function' ? type(props) : { type, props };
@@ -91,6 +106,7 @@ function componentFixture(t, defer = value => value) {
     const ui = load('扩展功能/Excel画布/商品策划流式预览.tsx', {
         react, 'react/jsx-runtime': { jsx, jsxs: jsx }, 'lucide-react': { LoaderCircle: 'spinner' },
         '../画布生成/文本临时显示.mjs': previews, './商品策划预览规则': rules,
+        './商品策划分批': stages,
         './图片引用标签规则': { imageReferenceCatalog: () => [] },
         './图片引用标签': { ImageReferenceText: 'ImageReferenceText' },
         './商品策划恢复入口': { productPlanningRecovery: () => undefined },

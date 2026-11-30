@@ -1,6 +1,6 @@
 import { LoaderCircle } from "lucide-react";
 
-export type TextTaskPhase = "preparing" | "checking" | "saving-task" | "requesting" | "streaming" | "saving-result" | "validating" | "repairing" | "applying" | "ready" | "needs-input" | "stopped";
+export type TextTaskPhase = "preparing" | "checking" | "saving-task" | "requesting" | "streaming" | "saving-result" | "validating" | "repairing" | "writing-batch" | "writing-base" | "writing-variants" | "reconnecting" | "applying" | "ready" | "needs-input" | "stopped";
 export type TextTaskKind = "planning" | "optimization";
 
 export function textTaskPhaseLabel(phase: TextTaskPhase, kind: TextTaskKind) {
@@ -14,6 +14,10 @@ export function textTaskPhaseLabel(phase: TextTaskPhase, kind: TextTaskKind) {
         "saving-result": `已收到${action}结果，正在保存…`,
         validating: `正在检查${action}结果…`,
         repairing: "正在修正已返回方案的格式与变量关联…",
+        "writing-batch": "正在分批编写完整双语提示词…",
+        "writing-base": "正在编写各张图的共用提示词…",
+        "writing-variants": "正在补齐变体差异并组装提示词…",
+        reconnecting: "正在自动恢复未完成的策划…",
         applying: "正在保存原卡片…",
         ready: kind === "planning" ? "提示词已更新并保存" : "优化结果已保存，等待应用",
         "needs-input": "策划已保存，请补齐待确认资料。",

@@ -11,6 +11,7 @@ import {
 } from "@/stores/canvas/use-canvas-store";
 import { sqlitePreferences, storageStatus } from "../本机存储/上游浏览器存储桥";
 import { reportSaveFailure } from "../存储界面/保存错误通知";
+import { activeBatchCanvasProjects, subscribeBatchCanvasActivity } from "../画布生成/批量保存协调";
 import { StatusDetails } from "../主题/状态详情";
 import { navigationOwner, navigationProducts } from "./产品导航范围";
 import { productFeatures } from "../产品配置/功能开关";
@@ -32,7 +33,6 @@ type Summary = {
   id: string;
   title: string;
   createdAt: string;
-  status: string;
   fingerprint: string;
 };
 function createSummarySelector() {
@@ -70,7 +70,6 @@ function createSummarySelector() {
             id: project.id,
             title,
             createdAt: project.createdAt,
-            status,
             fingerprint,
           };
     });
@@ -110,6 +109,7 @@ export function ProductCapsules() {
   const selector = useMemo(createSummarySelector, []);
   const { activeId, busy, selectProduct } = useProductNavigation();
   const allProducts = useCanvasStore(selector);
+  const activeBatches = useSyncExternalStore(subscribeBatchCanvasActivity, activeBatchCanvasProjects);
   const owner = useCanvasStore(state => navigationOwner(state, activeId));
   const ownership = useCanvasStore(state => navigationProducts(state, activeId).map(project => project.id).join("\n"));
   const byId = new Map(allProducts.map(product => [product.id, product]));
@@ -126,8 +126,9 @@ export function ProductCapsules() {
   const entering = lastSelectedId !== activeId;
   const { navigation, track, indicator, offscreen, revealSelected } = useCapsuleSlide(activeId, owner, ownership, reducedMotion);
   useCapsuleMouseDrag(navigation, owner);
-  const currentStatus = current ? readCanvasCapsuleStatus(current.id, true, { ...capsuleStorage(current), setItem() {} },
-    visibility !== "hidden", entering) : "idle";
+  const currentStatus = activeBatches.has(activeId) ? "loading"
+    : current ? readCanvasCapsuleStatus(current.id, true, { ...capsuleStorage(current), setItem() {} },
+      visibility !== "hidden", entering) : "idle";
   const select = (id: string, acknowledgeCurrent = false) => {
     if (busy) return;
     if (id === activeId) {
@@ -197,7 +198,7 @@ export function ProductCapsules() {
           const active = product.id === activeId;
           const storage = capsuleStorage(product);
           // 渲染只读。旧函数的写入只在上面的真实提交阶段执行，不在render修改SQLite。
-          const status = active ? currentStatus : readCanvasCapsuleStatus(
+          const status = active ? currentStatus : activeBatches.has(product.id) ? "loading" : readCanvasCapsuleStatus(
             product.id,
             active,
             { ...storage, setItem() {} },
@@ -230,8 +231,8 @@ export function ProductCapsules() {
               </motion.button>
               <button type="button" className="guan-product-delete"
                 aria-label={`删除${label}及对应画布`}
-                title={product.status === "loading" ? "生成任务运行中，暂不能删除" : "删除产品及对应画布"}
-                disabled={busy || product.status === "loading"}
+                title={status === "loading" ? "生成任务运行中，暂不能删除" : "删除产品及对应画布"}
+                disabled={busy || status === "loading"}
                 onClick={(event) => { event.stopPropagation(); setDeleting({ id: product.id, name: label }); }}>
                 <ProductTrashIcon />
               </button>

@@ -7,8 +7,10 @@ import { productImageKeyCounts, validProductImageKey } from "./商品策划标�
 import { compileProductDesignSegments, PRODUCT_PLAN_DESIGN_PROTOCOL } from "./商品设计片段";
 
 type ProtocolIssue = { path: string; problem: string; factId?: string };
+export type VariantRepairProgress = { completed: number; total: number; base?: { completed: number; total: number } };
 export type ProductPlanningCandidate = {
     requestKey: string; response: string; imageIdentity?: string; issues: ProtocolIssue[]; slotId: string; taskId: string;
+    batches?: VariantRepairProgress;
 };
 type PlanningCommit = { slotId: string; taskId: string; configNodeIds?: string[] };
 type CandidateMetadata = ProductPromptMetadata & {
@@ -34,9 +36,11 @@ export function productPlanProtocolIssues(error: unknown): ProtocolIssue[] | und
 }
 
 export function productPlanningCandidate(node: CanvasNodeData | null | undefined, requestKey: string) {
-    const candidate = (node?.metadata as CandidateMetadata | undefined)?.productPlanningCandidate;
+    const candidate = savedProductPlanningCandidate(node);
     return candidate?.requestKey === requestKey && typeof candidate.response === "string" ? candidate : undefined;
 }
+export const savedProductPlanningCandidate = (node?: CanvasNodeData | null) =>
+    (node?.metadata as CandidateMetadata | undefined)?.productPlanningCandidate;
 
 export const productPlanningCandidatePatch = (candidate?: ProductPlanningCandidate): CandidateMetadata =>
     ({ productPlanningCandidate: candidate });

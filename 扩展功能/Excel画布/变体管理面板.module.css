@@ -1,8 +1,9 @@
 .layout {
     display: grid;
-    grid-template-columns: minmax(260px, 0.9fr) minmax(340px, 1.1fr);
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+    grid-template-rows: minmax(0, 1fr);
     height: min(68dvh, 680px);
-    min-height: 320px;
+    min-height: 0;
     overflow: hidden;
 }
 .images {
@@ -124,8 +125,7 @@
 @media (max-width: 680px) {
     .layout {
         grid-template-columns: minmax(0, 1fr);
-        grid-template-rows: minmax(190px, 0.9fr) minmax(210px, 1.1fr);
-        height: 68dvh;
+        grid-template-rows: minmax(0, 0.9fr) minmax(0, 1.1fr);
     }
     .images {
         padding-right: 0;

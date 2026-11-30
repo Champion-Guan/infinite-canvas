@@ -60,7 +60,7 @@ test('保存前校验并发编辑、删除图片、重名和空名称，不覆�
 });
 
 const jsx = (type, props) => ({ type, props });
-const all = tree => Array.isArray(tree) ? tree.flatMap(all) : tree && typeof tree === 'object' ? [tree, ...all(tree.props?.children)] : [];
+const all = tree => Array.isArray(tree) ? tree.flatMap(all) : tree && typeof tree === 'object' ? [tree, ...all(tree.props?.children), ...all(tree.props?.footer)] : [];
 function uiFixture() {
     const states = [], refs = []; let cursor = 0, refCursor = 0;
     const calls = [], source = metadata();
@@ -102,6 +102,10 @@ test('面板组件一图即时出现在右侧；多图仅选图不建卡，添�
 });
 test('面板取消不提交，原卡已删除时拒绝保存且显示错误', () => {
     const f = uiFixture(); let tree = f.render();
+    const modal = tree.find(item => item.type === 'Modal');
+    const footerButtons = all(modal.props.footer).filter(item => item.type === 'Button').map(item => item.props.children);
+    assert.deepEqual(footerButtons, ['取消', '保存']);
+    assert.ok(all(modal.props.children).every(item => !footerButtons.includes(item.props?.children)));
     tree.find(item => item.type === 'Button' && item.props.children === '取消').props.onClick(); assert.deepEqual(f.calls, ['close']);
     f.ctx.getNode = () => undefined;
     tree.find(item => item.type === 'Button' && item.props.children === '保存').props.onClick(); tree = f.render();

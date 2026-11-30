@@ -147,6 +147,41 @@ export function planExcelImport(snapshot: WorkbookSnapshot, input: ExcelImportIn
   return { projects, deletedProjects: snapshot.deletedProjects, guanWorkbooks };
 }
 
+export function removeWorkbookProductIndex(books: ExcelWorkbooks, removed: ReadonlySet<string>): ExcelWorkbooks {
+  if (!removed.size) return books;
+  const productSets = books.contract.productSets.map(book => book.productIds.some(id => removed.has(id))
+    ? { ...book, productIds: book.productIds.filter(id => !removed.has(id)) } : book);
+  return { ...books, contract: { ...books.contract, productSets } };
+}
+
+export function recoverWorkbookProductIndex(value: WorkbookSnapshot): WorkbookSnapshot {
+  const books = value.guanWorkbooks;
+  if (books?.version !== 1 || books.contract?.schema !== "guan-workbench.v1"
+    || !Array.isArray(books.contract.products) || !Array.isArray(books.contract.productSets)
+    || (books.recycledWorkbooks !== undefined && !Array.isArray(books.recycledWorkbooks))) return value;
+  const retained = new Set<unknown>([...value.projects.map(project => project.id), ...value.deletedProjects.flatMap(entry => [entry.id, entry.project?.id])]);
+  for (const entry of books.recycledWorkbooks ?? []) {
+    for (const rows of [entry?.products, entry?.projects]) {
+      if (!Array.isArray(rows)) return value;
+      for (const row of rows) retained.add(row?.id);
+    }
+  }
+  for (const [key, rows] of Object.entries(books.contract)) if (key !== "productSets" && Array.isArray(rows)) {
+    for (const row of rows) for (const name of ["id", "productId", "projectId", "excelProductId"]) retained.add(row?.[name]);
+  }
+  const seen = new Set<string>(), orphaned = new Set<string>();
+  // Only repair dangling indexes left by older permanent recycle cleanup.
+  for (const book of books.contract.productSets) {
+    if (!Array.isArray(book?.productIds)) return value;
+    for (const id of book.productIds) {
+      if (typeof id !== "string" || !id || seen.has(id)) return value;
+      seen.add(id);
+      if (!retained.has(id)) orphaned.add(id);
+    }
+  }
+  return orphaned.size ? { ...value, guanWorkbooks: removeWorkbookProductIndex(books, orphaned) } : value;
+}
+
 export function assertWorkbookSnapshot(value: WorkbookSnapshot) {
   const books = value.guanWorkbooks;
   if (books === null || books === undefined) return; // 唯一合法的旧根兼容，不吞损坏的新格式。

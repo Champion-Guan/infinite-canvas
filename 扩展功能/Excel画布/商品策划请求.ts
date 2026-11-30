@@ -26,7 +26,9 @@ import { readPlanningReference } from "./策划参考图读取";
 import { PRODUCT_PLAN_REPAIR_ROLE, PRODUCT_PLAN_VARIANT_REPAIR_ROLE, ProductPlanProtocolError, missingProductPlanVariants, normalizeProductPlanReferences, productPlanImageIdentity,
     productPlanProtocolIssues, productPlanningCandidate, productPlanningCandidatePatch, productPlanningRequestKey,
     productPlanningCommit, productPlanningCommitPatch, productPlanningTaskSource, productPlanningTaskSourcePatch,
-    validateProductPlanConfirmations, validateRepairedProductPlan, type ProductPlanningCandidate } from "./商品策划协议恢复";
+    savedProductPlanningCandidate, validateProductPlanConfirmations, validateRepairedProductPlan, type ProductPlanningCandidate, type VariantRepairProgress } from "./商品策划协议恢复";
+import { PRODUCT_BATCH_ROLE, PRODUCT_BATCH_SLOT, PRODUCT_CONCISE_OUTLINE, PRODUCT_OUTLINE_CONFIRMATION_LINKS, PRODUCT_OUTLINE_OUTPUT, PRODUCT_OUTLINE_SLOT, PRODUCT_PLANNING_CONCURRENCY, PRODUCT_SHARED_BASE_ROLE, PRODUCT_VARIANT_PATCH_ROLE,
+    isProductPlanningGroup, productPlanningBaseProgress, productPlanningBatch, productPlanningGroups, productPlanningOutline } from "./商品策划分批";
 
 async function saved(productId: string) {
     const result = await saveProductCanvas(productId);
@@ -34,10 +36,11 @@ async function saved(productId: string) {
     return result;
 }
 
-async function request({ ctx, productId, signal, slotId, messages, assertCurrent, apply, onPhase, sourceKey, recoverOnly = false, onProgressText }: {
+async function request({ ctx, productId, signal, slotId, messages, assertCurrent, apply, onPhase, sourceKey, recoverOnly = false, onProgressText, canRetryFailure }: {
     ctx: CanvasNodeContext; productId: string; signal: AbortSignal; slotId: string; messages: AiTextMessage[];
     assertCurrent(): void; apply(text: string): void; onPhase?(phase: TextTaskPhase): void; sourceKey?: string; recoverOnly?: boolean;
     onProgressText?(text: string): void;
+    canRetryFailure?: Parameters<typeof requestCanvasText>[0]["canRetryFailure"];
 }) {
     const state = useConfigStore.getState(), config = {
         ...buildGenerationConfig(state.config, undefined, "text"), systemPrompt: "", textSystemPrompt: "",
@@ -84,7 +87,7 @@ async function request({ ctx, productId, signal, slotId, messages, assertCurrent
     try { return await requestCanvasText({
         config, messages, signal, retry: !recoverOnly, recoverOnly, scope: { productId, nodeId: ctx.node.id, slotId },
         previous: read().metadata?.gatewayGenerationTasks?.find(task => task.slotId === slotId),
-        onProgressText,
+        onProgressText, canRetryFailure,
         recordTask: async task => {
             const node = read();
             onPhase?.("saving-task");
@@ -121,10 +124,74 @@ async function request({ ctx, productId, signal, slotId, messages, assertCurrent
     }
 }
 
-type VariantRepairProgress = { completed: number; total: number };
+const stagedRetryCodes = new Set(["request_timeout", "generation_connection_unknown", "generation_canvas_unsaved",
+    "generation_canvas_unconfirmed", "generation_http_busy", "generation_unavailable", "generation_ack_invalid",
+    "generation_retryable_failure", "product_plan_batch_invalid"]);
+const retryableBatchFailure: NonNullable<Parameters<typeof requestCanvasText>[0]["canRetryFailure"]> = job =>
+    job.reason === "interrupted_before_dispatch" || job.reason === "upstream_http_error" && job.result?.status === 429;
+
+function planningRetryDelay(signal: AbortSignal, milliseconds: number) {
+    signal.throwIfAborted();
+    return new Promise<void>((resolve, reject) => {
+        const abort = () => { clearTimeout(timer); reject(signal.reason); };
+        const timer = setTimeout(() => { signal.removeEventListener("abort", abort); resolve(); }, milliseconds);
+        signal.addEventListener("abort", abort, {once: true});
+    });
+}
+
+const isPlanningRateLimit = (error: unknown) => {
+    const failure = error as {status?: number; code?: string} | null;
+    return failure?.status === 429 || failure?.code === "generation_http_busy";
+};
+
+const planningWaiters = new Set<() => void>();
+let activePlanningRequests = 0;
+function planningRequestLimiter(initialLimit: number, signal: AbortSignal) {
+    let active = 0, limit = initialLimit, pausedUntil = 0, raiseAfter = 0;
+    return async function run<T>(work: () => Promise<T>) {
+        for (;;) {
+            signal.throwIfAborted();
+            const pause = pausedUntil - Date.now();
+            if (pause > 0) await planningRetryDelay(signal, pause);
+            else if (active < limit && activePlanningRequests < PRODUCT_PLANNING_CONCURRENCY) break;
+            else await new Promise<void>(resolve => {
+                const wake = () => {
+                    planningWaiters.delete(wake);
+                    signal.removeEventListener("abort", wake);
+                    resolve();
+                };
+                planningWaiters.add(wake);
+                signal.addEventListener("abort", wake, {once: true});
+            });
+        }
+        active++;
+        activePlanningRequests++;
+        try {
+            const result = await work();
+            if (limit < initialLimit && Date.now() >= raiseAfter) {
+                limit++;
+                raiseAfter = Date.now() + 10000;
+            }
+            return result;
+        }
+        catch (error) {
+            if (isPlanningRateLimit(error)) {
+                const now = Date.now();
+                if (now >= pausedUntil) limit = Math.max(1, Math.floor(limit / 2));
+                pausedUntil = now + 2000;
+                raiseAfter = now + 20000;
+            }
+            throw error;
+        } finally {
+            active--;
+            activePlanningRequests--;
+            for (const wake of planningWaiters) wake();
+        }
+    };
+}
 
 export async function planProductImages(ctx: CanvasNodeContext, productId: string, signal: AbortSignal, onPhase?: (phase: TextTaskPhase) => void,
-    options: { recoverOnly?: boolean; repairOnly?: boolean; onRepairProgress?(progress: VariantRepairProgress): void } = {}) {
+    options: { batched?: boolean; recoverOnly?: boolean; repairOnly?: boolean; onRepairProgress?(progress: VariantRepairProgress): void } = {}) {
     const node = ctx.getNode(ctx.node.id);
     const inherited = node && inheritedProductPlanningPatch(node, productId);
     if (inherited) {
@@ -155,7 +222,29 @@ export async function planProductImages(ctx: CanvasNodeContext, productId: strin
                     return;
                 }
             }
-            return executeProductImagePlan(ctx, productId, signal, onPhase, options.recoverOnly === true, options.repairOnly === true, options.onRepairProgress);
+            const batched = recovery?.kind === "resume" || options.batched === true && !options.recoverOnly && !options.repairOnly;
+            const explicitRetries = recovery?.kind === "resume"
+                ? new Set([recovery.taskId, ...(ctx.getNode(ctx.node.id)?.metadata?.gatewayGenerationTasks || [])
+                    .filter(task => isProductPlanningGroup(task.slotId)).map(task => task.taskId)]) : undefined;
+            let retries = 0, completed = -1, checkpointId: string | undefined;
+            const report = (progress: VariantRepairProgress) => {
+                const id = savedProductPlanningCandidate(ctx.getNode(ctx.node.id))?.taskId;
+                if (progress.completed > completed || id && checkpointId !== id) {
+                    completed = progress.completed; checkpointId = id; retries = 0;
+                }
+                options.onRepairProgress?.(progress);
+            };
+            for (;;) {
+                try {
+                    return await executeProductImagePlan(ctx, productId, signal, onPhase, options.recoverOnly === true, options.repairOnly === true,
+                        batched ? report : options.onRepairProgress, batched, explicitRetries);
+                } catch (error) {
+                    if (!batched || !stagedRetryCodes.has((error as {code?: string} | null)?.code || "") || retries >= 2) throw error;
+                    signal.throwIfAborted();
+                    onPhase?.("reconnecting");
+                    await planningRetryDelay(signal, 1000 * 2 ** retries++);
+                }
+            }
         }, productId);
     } catch (error) {
         if (options.recoverOnly && recovery && (error as { code?: string }).code === "generation_failed") {
@@ -168,7 +257,8 @@ export async function planProductImages(ctx: CanvasNodeContext, productId: strin
 }
 
 async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string, signal: AbortSignal, onPhase?: (phase: TextTaskPhase) => void,
-    recoverOnly = false, repairOnly = false, onRepairProgress?: (progress: VariantRepairProgress) => void) {
+    recoverOnly = false, repairOnly = false, onRepairProgress?: (progress: VariantRepairProgress) => void, batched = false,
+    explicitlyRetriedTasks?: ReadonlySet<string>) {
     const release = productCanvasResidency.acquire(productId);
     try {
     signal.throwIfAborted();
@@ -214,6 +304,9 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
     if (!parameter) throw Error("产品参数卡已移除。");
     const metadata = parameter.metadata as ProductVariantMetadata;
     const facts = productPlanningFacts(metadata), fingerprint = planningFingerprint(metadata);
+    const requirements = productPlanningRequirements(metadata);
+    const requirementsSnapshot = JSON.stringify(requirements);
+    const variantIds = facts.variants.map(variant => variant.id);
     const confirmationInputs = confirmationPlanInputs(metadata as ConfirmationMetadata);
     const confirmationSnapshot = JSON.stringify(confirmationInputs);
     const promptSnapshot = () => JSON.stringify(ctx.getNodes().flatMap(node => {
@@ -223,16 +316,34 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
     const originalPrompts = promptSnapshot();
     const assertCurrent = () => {
         const current = ctx.getNode(parameter.id);
-        if (!current || productPlanningChanges(current.metadata as ProductVariantMetadata, fingerprint, { ignoreLanguage: true }).length
+        if (!current || productPlanningChanges(current.metadata as ProductVariantMetadata, fingerprint, { ignoreLanguage: !batched }).length
             || JSON.stringify(confirmationPlanInputs(current.metadata as ConfirmationMetadata)) !== confirmationSnapshot
+            || (batched && (imagePlanningSystemPrompt(useConfigStore.getState().config) !== planningRole
+                || JSON.stringify(productPlanningRequirements(current.metadata as ProductVariantMetadata)) !== requirementsSnapshot))
             || promptSnapshot() !== originalPrompts)
             throw Error("商品资料或参考图已更改，请用最新资料重新策划；原有卡片已保留。");
     };
-    const requestKey = await productPlanningRequestKey([fingerprint, confirmationSnapshot, originalPrompts, planningRole, PRODUCT_PLANNING_OUTPUT]);
+    const source = [fingerprint, confirmationSnapshot, originalPrompts, planningRole, PRODUCT_PLANNING_OUTPUT,
+        ...(batched ? [PRODUCT_OUTLINE_OUTPUT, PRODUCT_BATCH_ROLE, requirements] : [])];
+    const legacyKey = await productPlanningRequestKey(source);
+    const resumedSource = recovery?.kind === "resume" ? productPlanningTaskSource(parameter, recovery.slotId) : undefined;
+    const shareVariantPrompts = batched && variantIds.length > 0 && resumedSource !== legacyKey;
+    const sharedKey = shareVariantPrompts
+        ? await productPlanningRequestKey([...source, PRODUCT_SHARED_BASE_ROLE, PRODUCT_VARIANT_PATCH_ROLE]) : legacyKey;
+    const parallel = shareVariantPrompts && resumedSource !== sharedKey;
+    const previousParallelKey = parallel ? await productPlanningRequestKey([sharedKey, "parallel-image-groups-v1"]) : sharedKey;
+    const adaptive = batched && (!resumedSource
+        || (resumedSource !== legacyKey && resumedSource !== sharedKey && resumedSource !== previousParallelKey));
+    const adaptiveKey = adaptive
+        ? await productPlanningRequestKey([previousParallelKey, "adaptive-image-groups-v2", PRODUCT_CONCISE_OUTLINE]) : previousParallelKey;
+    // Old in-flight outlines must keep byte-identical messages and request identity.
+    const linkedOutline = adaptive && resumedSource !== adaptiveKey;
+    const requestKey = linkedOutline
+        ? await productPlanningRequestKey([adaptiveKey, PRODUCT_OUTLINE_CONFIRMATION_LINKS]) : adaptiveKey;
     signal.throwIfAborted(); assertCurrent();
     let candidate = productPlanningCandidate(ctx.getNode(parameter.id), requestKey);
     if (repairOnly && !candidate) throw Error("商品资料或提示词已变化，未重做整套策划。请核对后明确重新策划。");
-    if (candidate) {
+    if (candidate && !batched) {
         const source = candidate;
         if (parameter.metadata?.gatewayGenerationReceipts?.some(receipt => receipt.taskId === source.taskId)) {
             await settle(source);
@@ -253,14 +364,14 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
     let configNodeIds: string[] = [];
     let activeSlot = "product-image-plan";
     let streamedText = "";
-    const validate = (text: string) => {
-        const plan = parseProductImagePlan(text, facts.variants.map(variant => variant.id), { requireDesign: true });
+    const validate = (text: string, variants = variantIds) => {
+        const plan = parseProductImagePlan(text, variants, { requireDesign: true });
         normalizeProductPlanReferences(plan, metadata);
         validateProductPlanConfirmations(plan, confirmationInputs);
         for (const [index, image] of plan.images.entries()) {
             const doc = { ...image, parameterId: parameter.id, generatedSignature: "" };
             try {
-                validateConfirmationImages(metadata, doc);
+                if (!adaptive) validateConfirmationImages(metadata, doc);
                 validateConfirmationImages({ ...metadata, productImagePlan: plan }, doc);
             } catch {
                 throw new ProductPlanProtocolError([{ path: `images[${index}].confirmationImageIds`, problem: "unavailable_confirmation_image" }]);
@@ -269,19 +380,192 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
         validateProductPlanRequirements(plan, metadata);
         return plan;
     };
-    const apply = (plan: ReturnType<typeof validate>) => {
+    const apply = (plan: ReturnType<typeof validate>, slotId = activeSlot) => {
         const config = useConfigStore.getState().config;
         const model = config.imageModel || config.model;
-        const task = ctx.getNode(parameter.id)?.metadata?.gatewayGenerationTasks?.find(task => task.slotId === activeSlot);
+        const task = ctx.getNode(parameter.id)?.metadata?.gatewayGenerationTasks?.find(task => task.slotId === slotId);
         if (!task) throw Error("策划任务身份已变化，未更新原卡片。");
         const ops = productPlanOps(ctx.getNode(parameter.id)!, plan, ctx.getNodes(), ctx.getConnections(), fingerprint, model);
         const promptIds = new Set(ops.flatMap(op => op.type === "select_nodes" ? op.ids : []));
         configNodeIds = [...new Set(ops.flatMap(op => op.type === "connect_nodes" && promptIds.has(op.fromNodeId) ? [op.toNodeId] : []))];
         ctx.applyOps([...ops,
             { type: "update_node", id: parameter.id, metadata: {
-                ...productPlanningCommitPatch({ slotId: activeSlot, taskId: task.taskId, configNodeIds }) } }]);
+                ...productPlanningCommitPatch({ slotId, taskId: task.taskId, configNodeIds }) } }]);
         hasImages = plan.images.length > 0;
     };
+    const preparingReferences = new Map<string, Promise<string>>();
+    const withReferences = async (value: unknown, imageIds: Set<string>) => {
+        const content: Exclude<AiTextMessage["content"], string> = [{ type: "text", text: JSON.stringify(value) }];
+        const images = [...new Map([...productMainImages(metadata), ...confirmationPlanningImages(metadata)]
+            .filter(image => imageIds.has(image.id)).map(image => [image.id, image])).values()];
+        for (const image of images) {
+            signal.throwIfAborted(); assertCurrent();
+            const key = JSON.stringify([image.id, images.length]);
+            let preparing = preparingReferences.get(key);
+            if (!preparing) {
+                preparing = readPlanningReference(image, images.length, signal).finally(() => preparingReferences.delete(key));
+                preparingReferences.set(key, preparing);
+            }
+            const url = await preparing;
+            if (!url) throw Error(`无法读取“${image.name}”，未提交策划。`);
+            content.push({type: "text", text: `Reference ID: ${image.id}; filename: ${image.name}`}, {type: "image_url", image_url: {url}});
+        }
+        return content;
+    };
+    const previousImages = () => ctx.getNodes().flatMap(node => {
+        const doc = promptDocument(node);
+        return doc?.parameterId === parameter.id && !(node.metadata as ProductPromptMetadata).productPromptRetired
+            ? [{key: doc.key, kind: doc.kind, name: doc.name}] : [];
+    });
+    if (batched) {
+        const runSerial = planningRequestLimiter(1, signal);
+        const checkpoint = savedProductPlanningCandidate(ctx.getNode(parameter.id));
+        if ((recovery?.kind === "resume" && productPlanningTaskSource(parameter, recovery.slotId) !== requestKey) ||
+            (checkpoint?.batches && checkpoint.requestKey !== requestKey))
+            throw Error("商品资料、参考图或策划设置已更改。请恢复原设置后继续；已保存的批次和原卡片不会被覆盖。");
+        if (candidate?.batches) await settle(candidate);
+        const candidateTask = (slotId: string) => ctx.getNode(parameter.id)?.metadata?.gatewayGenerationTasks?.find(task => task.slotId === slotId);
+        const canRetryFailure: NonNullable<Parameters<typeof requestCanvasText>[0]["canRetryFailure"]> = (job, replacing) =>
+            retryableBatchFailure(job, replacing) || Boolean(replacing && explicitlyRetriedTasks?.has(job.id)
+                && job.reason === "upstream_http_error" && [400, 401, 403, 404, 413, 422].includes(job.result?.status || 0));
+        const checkpointResult = (response: string, slotId: string, progress: VariantRepairProgress) => {
+            const task = candidateTask(slotId);
+            if (!task) throw Error("原批次任务身份已变化，未更新画布。");
+            const base = adaptive ? productPlanningBaseProgress(response) : undefined;
+            candidate = {requestKey, response, issues: [], ...task, batches: base ? {...progress, base} : progress};
+            ctx.updateMetadata(productPlanningCandidatePatch(candidate));
+        };
+        const reportBatch = (progress: VariantRepairProgress) => {
+            const base = candidate?.batches?.base;
+            onRepairProgress?.(base ? {...progress, base} : progress);
+        };
+        const runBatch = async (slotId: string, role: string, content: Exclude<AiTextMessage["content"], string>,
+            consume: (text: string) => string, phase: TextTaskPhase = "writing-batch") => {
+            activeSlot = slotId;
+            let result: (VariantRepairProgress & {done: boolean}) | undefined;
+            let invalid: unknown;
+            await runSerial(() => request({ctx, productId, signal, slotId, assertCurrent, sourceKey: requestKey,
+                canRetryFailure,
+                onPhase: value => onPhase?.(slotId === PRODUCT_BATCH_SLOT && value === "requesting" ? phase : value),
+                messages: [{role: "system", content: role}, {role: "user", content}],
+                apply: text => {
+                    let response, batch, plan;
+                    try {
+                        response = consume(text);
+                        batch = productPlanningBatch(response, variantIds);
+                        if (!batch.scope.length) plan = validate(response);
+                    }
+                    catch (error) { invalid = error; return; }
+                    if (plan) apply(plan);
+                    else checkpointResult(response, slotId, {total: batch.total, completed: batch.completed});
+                    result = {total: batch.total, completed: batch.completed, done: !batch.scope.length};
+                }}));
+            if (invalid || !result) throw Object.assign(Error(slotId === PRODUCT_OUTLINE_SLOT
+                ? "首轮方案未通过检查；原有提示词已保留，请继续策划。"
+                : "本批提示词未通过检查；此前批次已保存，请继续策划。", {cause: invalid}), {code: "product_plan_batch_invalid"});
+            reportBatch({total: result.total, completed: result.completed});
+            return result.done;
+        };
+        let done = false;
+        if (!candidate?.batches) {
+            const ids = new Set([...facts.images.map(image => image.id), ...confirmationPlanningImages(metadata).map(image => image.id)]);
+            const content = await withReferences({facts, requirements, confirmationInputs, previousImages: previousImages()}, ids);
+            const outlineRole = `${planningRole}\n\n${PRODUCT_OUTLINE_OUTPUT}` + (adaptive ? `\n\n${PRODUCT_CONCISE_OUTLINE}` : "")
+                + (linkedOutline ? `\n\n${PRODUCT_OUTLINE_CONFIRMATION_LINKS}` : "");
+            done = await runBatch(PRODUCT_OUTLINE_SLOT, outlineRole, content,
+                text => productPlanningOutline(text, validate, shareVariantPrompts, adaptive ? confirmationFields(metadata) : undefined));
+        } else reportBatch(candidate.batches);
+        const batchRequest = async (batch: ReturnType<typeof productPlanningBatch>) => {
+            const targetVariants = new Set(batch.scope.map(item => item.variantId).filter(id => id !== null));
+            const targetKeys = new Set(batch.scope.map(item => item.key));
+            const variants = facts.variants.filter(variant => targetVariants.has(variant.id));
+            const scopedInputs = confirmationInputs.flatMap(field => {
+                const imageKeys = linkedOutline ? batch.confirmations.find(item => item.id === field.id)?.imageKeys ?? [] : field.imageKeys;
+                return imageKeys.some(key => targetKeys.has(key))
+                    ? [{...field, imageKeys, answers: field.answers.filter(answer => !answer.variantId || targetVariants.has(answer.variantId))}] : [];
+            });
+            const ids = new Set([...variants.flatMap(variant => variant.imageIds),
+                ...(!variantIds.length ? facts.images.map(image => image.id) : []),
+                ...(batch.mode === "base" ? metadata.productSharedImageIds || [] : []),
+                ...scopedInputs.flatMap(field => field.answers.flatMap(answer => answer.images.map(image => image.id)))]);
+            const content = await withReferences({facts: {...facts, variants, images: facts.images.filter(image => ids.has(image.id))},
+                requirements, overview: batch.overview, style: batch.style, images: batch.images, targets: batch.scope,
+                confirmations: batch.confirmations.filter(field => field.imageKeys.some(key => targetKeys.has(key))), confirmationInputs: scopedInputs}, ids);
+            const role = batch.mode === "patch" ? PRODUCT_VARIANT_PATCH_ROLE : `${planningRole}\n\n${PRODUCT_BATCH_ROLE}`
+                + (batch.mode === "base" ? `\n\n${PRODUCT_SHARED_BASE_ROLE}` : "");
+            const phase = batch.mode === "base" ? "writing-base" : batch.mode === "patch" ? "writing-variants" : "writing-batch";
+            return {role, content, phase} as const;
+        };
+        const groups = !done && candidate?.batches && (parallel || adaptive)
+            ? productPlanningGroups(candidate.response, adaptive ? variantIds.length : undefined) : [];
+        if (groups.length && (parallel || groups.length > 1) && candidate?.batches) {
+            const limit = planningRequestLimiter(groups.length, signal);
+            const settleGroup = async (slotId: string) => {
+                const node = ctx.getNode(parameter.id);
+                const task = candidateTask(slotId);
+                if (node && task && productPlanningTaskSource(node, slotId) === requestKey
+                    && node.metadata?.gatewayGenerationReceipts?.some(receipt => receipt.taskId === task.taskId)) await settle(task);
+            };
+            // A recovered run may contain several receipts written just before it stopped.
+            for (const {slotId} of groups) if (slotId !== candidate.slotId) await settleGroup(slotId);
+            const results = await Promise.allSettled(groups.map(async ({slotId, keys}) => {
+                let retries = 0, replaySaving = false;
+                for (;;) {
+                    signal.throwIfAborted(); assertCurrent();
+                    try {
+                        if (replaySaving) { await settleGroup(slotId); replaySaving = false; }
+                        const batch = productPlanningBatch(candidate!.response, variantIds, keys, adaptive);
+                        if (!batch.scope.length) return;
+                        let invalid = false;
+                        await limit(async () => {
+                            const {role, content, phase} = await batchRequest(batch);
+                            await request({ctx, productId, signal, slotId, assertCurrent, canRetryFailure, sourceKey: requestKey,
+                                onPhase: value => onPhase?.(value === "requesting" ? phase : value),
+                                messages: [{role: "system", content: role}, {role: "user", content}],
+                                apply: text => {
+                                    // The host serializes writes; rebase onto other groups' already saved progress.
+                                    let response;
+                                    try { response = productPlanningBatch(candidate!.response, variantIds, keys, adaptive).merge(text); }
+                                    catch { invalid = true; return; }
+                                    const {total, completed} = productPlanningBatch(response, variantIds);
+                                    checkpointResult(response, slotId, {total, completed});
+                                }});
+                        });
+                        if (invalid) throw Object.assign(Error("本组提示词未通过检查，已保存其他组的进度。"), {code: "product_plan_batch_invalid"});
+                        if (candidate?.batches) reportBatch(candidate.batches);
+                        retries = 0;
+                    } catch (error) {
+                        if (!stagedRetryCodes.has((error as {code?: string} | null)?.code || "") || retries >= 2) throw error;
+                        onPhase?.("reconnecting");
+                        replaySaving = true;
+                        await planningRetryDelay(signal, 1000 * 2 ** retries++);
+                    }
+                }
+            }));
+            signal.throwIfAborted();
+            const failure = results.find((item): item is PromiseRejectedResult => item.status === "rejected");
+            if (failure) {
+                // Each group already used its own retry budget. Keep successful groups and do not restart the whole run.
+                throw Error(failure.reason instanceof Error ? failure.reason.message : "部分图片组未完成，其他组的进度已保存。",
+                    {cause: failure.reason});
+            }
+            assertCurrent();
+            const task = ctx.getNode(parameter.id)?.metadata?.gatewayGenerationTasks?.filter(task => isProductPlanningGroup(task.slotId)).at(-1);
+            if (!task || !candidate?.batches) throw Error("未找到已保存的分组策划。");
+            apply(validate(candidate.response), task.slotId);
+            await settle(task);
+        } else while (!done && candidate?.batches) {
+            signal.throwIfAborted(); assertCurrent();
+            const batch = productPlanningBatch(candidate.response, variantIds);
+            const {role, content, phase} = await batchRequest(batch);
+            done = await runBatch(PRODUCT_BATCH_SLOT, role, content, batch.merge, phase);
+        }
+        await clearCommit();
+        signal.throwIfAborted();
+        if (hasImages) { notifyProductPlanning(productId, parameter.id, true, configNodeIds); onPhase?.("ready"); }
+        else onPhase?.("needs-input");
+        return;
+    }
     const receive = (text: string, repairing = false) => {
         let plan;
         try {
@@ -327,11 +611,7 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
     if (!candidate) {
     const content: Exclude<AiTextMessage["content"], string> = [{ type: "text", text: JSON.stringify({
         facts, requirements: productPlanningRequirements(metadata), confirmationInputs,
-        previousImages: ctx.getNodes().flatMap(node => {
-            const doc = promptDocument(node);
-            return doc?.parameterId === parameter.id && !(node.metadata as ProductPromptMetadata).productPromptRetired
-                ? [{ key: doc.key, kind: doc.kind, name: doc.name }] : [];
-        }),
+        previousImages: previousImages(),
     }) }];
     const usedIds = new Set(facts.images.map(image => image.id));
     const confirmationImages = confirmationPlanningImages(metadata);
@@ -356,7 +636,6 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
     }
     let previousMissing = Infinity;
     let stalledVariantBatches = 0;
-    const variantIds = facts.variants.map(variant => variant.id);
     while (candidate) {
         if (recoverOnly) throw Error("原方案已取回，尚需修正结构；请使用“继续修正”，不会重新执行整套策划。");
         signal.throwIfAborted(); assertCurrent();

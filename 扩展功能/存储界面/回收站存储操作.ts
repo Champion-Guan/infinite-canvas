@@ -4,6 +4,7 @@ import { collectMediaStorageKeys } from "@/services/file-storage";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { recycleOwnership, recycleCategory, hasActiveRecycleOwner } from "../本机存储/回收站归属.mjs";
+import { removeWorkbookProductIndex } from "../Excel/Excel产品归属";
 
 export type RecycleStorageKind = "product_recycle" | "workbook_recycle";
 type KeyGroups = Record<string, string[]>;
@@ -120,14 +121,17 @@ async function clear(kind: RecycleStorageKind, targets?: string[]) {
   const removedAssets = assetState.assets.filter(asset => recycleCategory(asset, ownership) === kind);
   collectImageStorageKeys(removedAssets, images); collectMediaStorageKeys(removedAssets, media);
   const keptAssets = assetState.assets.filter(asset => !removedAssets.includes(asset));
-  const nextBooks = before.guanWorkbooks ? { ...before.guanWorkbooks, contract: { ...before.guanWorkbooks.contract } } : null;
+  let nextBooks = before.guanWorkbooks ? { ...before.guanWorkbooks, contract: { ...before.guanWorkbooks.contract } } : null;
+  const removedProducts = new Set<string>();
   if (nextBooks) for (const [key, rows] of Object.entries(nextBooks.contract)) if (Array.isArray(rows)) {
     // productSets保留仍在使用的工作簿；关联产品、任务及产物仅移除明确归属于本次回收站的记录。
     if (key === "productSets") continue;
     const removed = rows.filter(row => recycleCategory(row, ownership) === kind);
+    if (key === "products") for (const row of removed) removedProducts.add(row.id);
     collectImageStorageKeys(removed, images); collectMediaStorageKeys(removed, media);
     (nextBooks.contract as unknown as Record<string, unknown>)[key] = rows.filter(row => !removed.includes(row));
   }
+  if (nextBooks) nextBooks = removeWorkbookProductIndex(nextBooks, removedProducts);
   if (kind === "workbook_recycle" && nextBooks) nextBooks.recycledWorkbooks = (nextBooks.recycledWorkbooks || []).filter(entry => !selected.has(entryKey(entry)));
   const nextDeleted = kind === "product_recycle" ? before.deletedProjects.filter(entry => !selected.has(entryKey(entry))) : before.deletedProjects;
   const protectedData = [before.projects, nextDeleted, nextBooks, keptAssets];

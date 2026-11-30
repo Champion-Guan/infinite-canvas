@@ -153,6 +153,10 @@ test('卡片底部按钮按当前页签提交一次，生成中禁用，失败�
     const component = f.loader.load('Excel画布/商品变体生成按钮.tsx').ProductVariantGenerateButton;
     const elements = tree => !tree || typeof tree !== 'object' ? [] : [tree, ...[tree.props?.children].flat(Infinity).flatMap(elements)];
     const ctx = { node: f.text, getNode: id => f.nodes.find(node => node.id === id), getConnections: () => f.connections,
+        updateNodeMetadata(id, metadata) {
+            const node = f.nodes.find(node => node.id === id);
+            node.metadata = { ...node.metadata, ...metadata };
+        },
         applyOps(items) { for (const item of items) {
             const node = f.nodes.find(node => node.id === item.id);
             node.metadata = { ...node.metadata, ...item.metadata };
