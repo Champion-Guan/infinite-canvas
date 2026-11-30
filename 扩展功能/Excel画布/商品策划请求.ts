@@ -346,7 +346,8 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
     try {
         await request({ ctx, productId, signal, slotId: "product-image-plan", assertCurrent, onPhase, sourceKey: requestKey, recoverOnly,
             onProgressText: text => { streamedText = text; },
-            messages: [{ role: "system", content: `${planningRole}\n\n${PRODUCT_PLANNING_OUTPUT}` }, { role: "user", content }],
+            messages: [{ role: "system", content: `${planningRole}\n\n${PRODUCT_PLANNING_OUTPUT}
+工作台生图时只使用选中变体自己的正文，不会拼入通用稿。每个 variants[id] 都要重新写出本图仍然适用的完整构图、用光、动作和版式，以及该款专属参考与差异。不要在通用稿写完整方案、在变体中只写差异句。` }, { role: "user", content }],
             apply: text => receive(text),
         });
     } catch (error) {
@@ -364,7 +365,7 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
         activeSlot = "product-image-plan-repair";
         const variantRepair = missingProductPlanVariants(source, variantIds);
         if (variantRepair) {
-            const missing = variantRepair.targets.reduce((total, target) => total + target.variantIds.length, 0);
+            const missing = variantRepair.remaining;
             stalledVariantBatches = missing < previousMissing ? 0 : stalledVariantBatches + 1;
             if (stalledVariantBatches >= 2) break;
             previousMissing = missing;
@@ -404,8 +405,12 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
         if (variantRepair && !candidate) onRepairProgress?.({ completed: variantRepair.total, total: variantRepair.total });
         if (!variantRepair) break;
     }
-    if (candidate) throw Object.assign(Error("方案结构修正后仍未通过检查，原卡片已保留；请继续修正已返回的方案。"),
-        { code: "product_plan_repair_incomplete" });
+    if (candidate) {
+        if (candidate.issues.some(issue => issue.problem === "variant_prompt_abbreviated"))
+            throw Error("部分变体仍只返回了简写。已保存修正进度，请点击“继续修正”补全变体提示词。");
+        throw Object.assign(Error("方案结构修正后仍未通过检查，原卡片已保留；请继续修正已返回的方案。"),
+            { code: "product_plan_repair_incomplete" });
+    }
     await clearCommit();
     signal.throwIfAborted();
     if (hasImages) { notifyProductPlanning(productId, parameter.id, true, configNodeIds); onPhase?.("ready"); }

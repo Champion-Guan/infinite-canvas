@@ -4,7 +4,7 @@ import { productVariants, variantImages, variantLabel, variantParameterMetadata,
 import { PRODUCT_BRIEF_FIELDS, PRODUCT_PLATFORM_OPTIONS, WILDBERRIES_PLATFORM, productPlatformRules } from "./旧版参数规则";
 import { readBilingualSegments, type BilingualAlignment } from "../提示词/双语片段对齐";
 import { baseConfirmationSupplement, parseConditionalTemplates, parseConfirmations, validateConditionalTemplates, type Confirmation } from "./商品待确认规则";
-import { compileProductDesignSegments, requireProductPlanDesignProtocol } from "./商品设计片段";
+import { abbreviatedProductVariantSection, compileProductDesignSegments, requireProductPlanDesignProtocol } from "./商品设计片段";
 import { normalizeProductPlanImageKeys } from "./商品策划标识规则";
 
 export const PRODUCT_PROMPT_NODE_TYPE = "guan:product-prompt";
@@ -98,7 +98,14 @@ function bilingual(value: unknown, path: string, requireDesign: boolean) {
     const conditionalTemplate = parseConditionalTemplates((value as { conditions?: unknown } | null)?.conditions, `${path}.conditions`);
     const pair: BilingualPrompt = { english: validateEnglishPrompt(item?.english), chinese, translatedChinese: chinese, ...(aligned ? { alignment: aligned.alignment } : {}),
         ...(conditionalTemplate ? { conditionalTemplate } : {}) };
-    return { pair, copyLayout: design?.copyLayout };
+    return { pair, design };
+}
+
+class AbbreviatedProductVariantsError extends Error {
+    readonly code = "incomplete_product_variant_prompts";
+    constructor(readonly issues: { path: string; problem: "variant_prompt_abbreviated" }[]) {
+        super("部分变体只返回了简写，缺少独立生图所需的内容。原有提示词已保留。");
+    }
 }
 
 export function parseProductImagePlan(response: string, variantIds: string[], options: { requireDesign?: boolean } = {}): ProductImagePlan {
@@ -110,6 +117,7 @@ export function parseProductImagePlan(response: string, variantIds: string[], op
         throw Error("策划结果缺少图片方案或待确认项，原有卡片已保留。");
     const requireDesign = requireProductPlanDesignProtocol(input.protocolVersion, options.requireDesign === true);
     normalizeProductPlanImageKeys(input);
+    const abbreviated: AbbreviatedProductVariantsError["issues"] = [];
     const images: ProductImageBrief[] = input.images.map((item: Record<string, unknown>, index: number) => {
         const key = text(item?.key, "图片标识");
         if (!["main", "carousel", "rich"].includes(String(item.kind))) throw Error("策划包含不支持的图片类型。");
@@ -120,18 +128,24 @@ export function parseProductImagePlan(response: string, variantIds: string[], op
             || (delivery.maxMB !== null && !(Number.isFinite(delivery.maxMB) && delivery.maxMB > 0)))
             throw Error("策划缺少有效的交付尺寸、格式或文件大小要求。");
         const prompt = bilingual(item.prompt, `images[${index}].prompt`, requireDesign);
+        const variants = Object.fromEntries(variantIds.map((id, variantIndex) => {
+            const path = `images[${index}].variants[${variantIndex}]`;
+            const variant = bilingual((item.variants as Record<string, unknown> | undefined)?.[id], path, requireDesign);
+            const section = options.requireDesign && abbreviatedProductVariantSection(prompt.design, variant.design);
+            if (section) abbreviated.push({ path: `${path}.${section}`, problem: "variant_prompt_abbreviated" });
+            return [id, variant.pair];
+        }));
         return {
             key, kind: item.kind as ProductImageBrief["kind"], name: text(item.name, "图片名称"),
             buyerQuestion: text(item.buyerQuestion, "买家问题"), evidence: text(item.evidence, "展示依据"),
             composition: text(item.composition, "构图与拍摄角度"), constraints: text(item.constraints, "禁止改动项"),
-            copyLayout: prompt.copyLayout ?? text(item.copyLayout, "文案与排版建议（无文字时应说明）"),
-            delivery, checks: text(item.checks, "人工检查项"), prompt: prompt.pair,
-            variants: Object.fromEntries(variantIds.map((id, variantIndex) => [id, bilingual(
-                (item.variants as Record<string, unknown> | undefined)?.[id], `images[${index}].variants[${variantIndex}]`, requireDesign).pair])),
+            copyLayout: prompt.design?.copyLayout ?? text(item.copyLayout, "文案与排版建议（无文字时应说明）"),
+            delivery, checks: text(item.checks, "人工检查项"), prompt: prompt.pair, variants,
             ...(Array.isArray(item.confirmationImageIds) && item.confirmationImageIds.every(id => typeof id === "string" && id.length < 100)
                 ? { confirmationImageIds: [...new Set(item.confirmationImageIds)] as string[] } : {}),
         };
     });
+    if (abbreviated.length) throw new AbbreviatedProductVariantsError(abbreviated);
     const confirmations = parseConfirmations(input.confirmations, images.map(image => image.key));
     for (const [index, image] of images.entries()) {
         validateConditionalTemplates(image.prompt.chinese, image.prompt.english, image.prompt.conditionalTemplate,

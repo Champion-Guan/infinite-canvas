@@ -47,5 +47,20 @@ export function compileProductDesignSegments(value: unknown, path: string, requi
         alignment: [...(body.alignment || []), ...(design.alignment || []).map(([a, b, c, d]) =>
             [a + chineseOffset, b + chineseOffset, c + englishOffset, d + englishOffset] as [number, number, number, number])],
     };
-    return { prompt, copyLayout: design.chinese };
+    return { prompt, copyLayout: design.chinese, body, design };
+}
+
+function isAbbreviated(base: AlignedBilingualText, variant: AlignedBilingualText) {
+    // Short, intentionally simple images have no substantial shared text to compare against.
+    return base.chinese.length >= 72 && base.english.length >= 150
+        && variant.chinese.length * 2 < base.chinese.length && variant.english.length * 2 < base.english.length;
+}
+
+export function abbreviatedProductVariantSection(
+    base: ReturnType<typeof compileProductDesignSegments>, variant: ReturnType<typeof compileProductDesignSegments>,
+) {
+    if (!base || !variant) return undefined;
+    if (isAbbreviated(base.body, variant.body)) return "segments";
+    if (isAbbreviated(base.design, variant.design)) return "designSegments";
+    return undefined;
 }
