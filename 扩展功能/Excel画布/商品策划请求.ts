@@ -233,7 +233,20 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
     let candidate = productPlanningCandidate(ctx.getNode(parameter.id), requestKey);
     if (repairOnly && !candidate) throw Error("商品资料或提示词已变化，未重做整套策划。请核对后明确重新策划。");
     if (candidate) {
-        await settle(candidate); signal.throwIfAborted(); assertCurrent();
+        const source = candidate;
+        if (parameter.metadata?.gatewayGenerationReceipts?.some(receipt => receipt.taskId === source.taskId)) {
+            await settle(source);
+        } else {
+            // Interrupted streams can leave a saved candidate without a result receipt.
+            const task = parameter.metadata?.gatewayGenerationTasks?.find(item =>
+                item.slotId === source.slotId && item.taskId === source.taskId);
+            if (!task) throw Error("上次结果的保存回执不完整，已保留原任务，不会重新生成。");
+            onPhase?.("checking");
+            const { state } = await queryCanvasTextTask({ productId, nodeId: parameter.id }, task, signal);
+            if (state !== "failed" && state !== "cancelled")
+                throw Error("原任务尚未确认失败，已保留原方案。请稍后继续修正。");
+        }
+        signal.throwIfAborted(); assertCurrent();
         if (recoverOnly) throw Error("原方案已取回，尚需修正结构；请使用“继续修正”，不会重新执行整套策划。");
     }
     let hasImages = false;

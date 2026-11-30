@@ -185,6 +185,36 @@ test('修正失败后继续修正仍沿用首次候选的图片身份基准', as
         ['product-image-plan', 'product-image-plan-repair', 'product-image-plan-repair']);
 });
 
+test('流式策划中断且没有回执时，核实原任务失败后只提交修正', async () => {
+    const fragment = JSON.stringify(planData()).slice(0, -20);
+    let originalState = 'running';
+    const f = fixture([planData()], {
+        beforeApply(index, request) {
+            if (index !== 0) return;
+            request.onProgressText(fragment);
+            throw Error('上游流式响应中断');
+        },
+        query: () => ({ state: originalState }),
+    });
+    await assert.rejects(f.run(), /上游流式响应中断/);
+    assert.equal(f.parameter.metadata.productPlanningCandidate.response, fragment);
+    assert.equal(f.parameter.metadata.gatewayGenerationReceipts?.length || 0, 0);
+
+    await assert.rejects(f.run({ repairOnly: true }), /原任务尚未确认失败/);
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.parameter.metadata.productPlanningCandidate.response, fragment);
+
+    originalState = 'failed';
+    await f.run({ repairOnly: true });
+    assert.deepEqual(f.requests.map(request => request.scope.slotId),
+        ['product-image-plan', 'product-image-plan-repair']);
+    assert.equal(JSON.parse(f.requests[1].messages[1].content).candidate, fragment);
+    assert.deepEqual(f.confirmed, [], '没有回执的原任务不走保存确认');
+    assert.deepEqual(f.parameter.metadata.productPlanningResolution, { taskId: 'task-2', status: 'succeeded' });
+    assert.equal(f.parameter.metadata.productPlanningCandidate, undefined);
+    assert.equal(f.phases.at(-1), 'ready');
+});
+
 test('缺失整份变体时一次操作自动补缺，部分修正先落盘', async () => {
     const original = planData();
     const pair = original.images[0].prompt;
