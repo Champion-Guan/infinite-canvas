@@ -10,6 +10,7 @@ import { createRecoverableShardedApplicationStorage } from '../扩展功能/本�
 
 const require = createRequire(new URL('../.运行/3100源/画布副本/web/package.json', import.meta.url));
 const { unzipSync, zipSync } = require('fflate');
+const entry = blob => ({ size: blob.size, readBlob: async mimeType => blob.slice(0, blob.size, mimeType) });
 const oldUrl = 'blob:http://localhost:3000/source-browser-only';
 let sequence = 0;
 const modules = variantModules({ nanoid: { nanoid: () => `import-${++sequence}` } });
@@ -28,7 +29,7 @@ function sample() {
         connections: [{ id: 'edge', fromNodeId: 'parameter', toNodeId: 'prompt' }], chatSessions: [{ id: 'chat', messages: [{ references: [{ storageKey: 'image:source', dataUrl: oldUrl }] }] }],
         deletedNodeBatches: [{ id: 'deleted', nodes: [image], relatedNodes: [parameter], connections: [] }] };
     const files = [{ storageKey: 'image:source', path: 'original.png', bytes: 3, mimeType: 'image/png' }];
-    return { data: { app: 'infinite-canvas', version: 3, projects: [{ project, files }] }, zip: new Map([['original.png', new Blob(['abc'])]]) };
+    return { data: { app: 'infinite-canvas', version: 3, projects: [{ project, files }] }, zip: new Map([['original.png', entry(new Blob(['abc']))]]) };
 }
 
 test('旧ZIP导入重映射主图别名与嵌套快照，不携带原浏览器Blob地址', () => {
@@ -62,7 +63,7 @@ test('无打包媒体对应的临时地址在应用产品前明确拒绝', () =>
     assert.throws(() => prepareCanvasContentImport(data, zip, []), /临时媒体|媒体.*ZIP/);
 });
 
-async function exportPackage(project, media) {
+async function exportPackage(project, media, scope) {
     let saved;
     const exporter = variantModules({
         fflate: require('fflate'),
@@ -73,9 +74,28 @@ async function exportPackage(project, media) {
         '@/lib/zip': { createZip: async files => new Blob([zipSync(Object.fromEntries(await Promise.all(files.map(async file =>
             [file.name, new Uint8Array(await new Blob([file.data]).arrayBuffer())]))), { level: 0 })]) },
     }).load('lib/canvas/canvas-export.ts', true);
-    await exporter.exportCanvasProjects([project], '跨电脑往返');
+    await exporter.exportCanvasProjects([project], '跨电脑往返', scope);
     return saved;
 }
+
+test('画布默认导出交付图和参考图，两项备份分别按需打包', async () => {
+    const { data } = sample(), project = data.projects[0].project;
+    project.nodes.push(node('generated', {
+        requestedSize: '800x500', storageKey: 'image:delivery', originalStorageKey: 'image:raw',
+        images: [{ storageKey: 'image:delivery', originalStorageKey: 'image:raw' }],
+    }));
+    project.deletedNodeBatches[0].nodes.push(node('trash', { storageKey: 'image:trash' }));
+    const before = structuredClone(project);
+    const media = new Map(['source', 'delivery', 'raw', 'trash'].map(id => [`image:${id}`, new Blob([id], { type: 'image/png' })]));
+    for (const [scope, extras] of [[undefined, []], [{ includeOriginals: true }, ['image:raw']], [{ includeTrash: true }, ['image:trash']]]) {
+        const blob = await exportPackage(project, media, scope);
+        const zip = unzipSync(new Uint8Array(await blob.arrayBuffer()));
+        const exported = JSON.parse(Buffer.from(zip['projects.json']).toString()).projects[0];
+        assert.deepEqual(exported.files.map(file => file.storageKey).sort(), ['image:delivery', 'image:source', ...extras].sort());
+        assert.equal(exported.project.deletedNodeBatches.length, scope?.includeTrash ? 1 : 0);
+    }
+    assert.deepEqual(project, before);
+});
 
 test('重新导出的ZIP只含稳定引用，兼容单主图旧字段且不改当前画布', async () => {
     const { data } = sample(), project = data.projects[0].project;
@@ -164,7 +184,10 @@ async function persistAndColdOpen(data, zip) {
         };
         const { readCanvasExport } = variantModules({
             nanoid: { nanoid: () => `import-${++sequence}` },
-            '@/lib/zip': { readZip: async () => new Map([...zip, ['projects.json', new Blob([JSON.stringify(data)])]]) },
+            './画布导入包读取': { readCanvasImportPackage: async () => ({ data, zip }) },
+            '../本机存储/上游浏览器存储桥': { sqliteForage: { createInstance: ({ storeName }) => ({
+                setItem: storeName === 'image_files' ? writes.setImageBlob : writes.setMediaBlob,
+            }) } },
             '@/services/image-storage': { setImageBlob: writes.setImageBlob, deleteStoredImages: async () => assert.fail('成功导入不应清理媒体') },
             '@/services/file-storage': { setMediaBlob: writes.setMediaBlob, deleteStoredMedia: async () => assert.fail('成功导入不应清理媒体') },
         }).load('画布导入/画布导入.ts');
@@ -200,8 +223,8 @@ test('空白接收端完成媒体和产品SQLite落盘，冷重开不会丢产�
 
 if (process.env.GUAN_IMPORT_ARCHIVE) test('用户原始ZIP在空白接收端完整导入并冷重开', { timeout: 120_000 }, async () => {
     const entries = unzipSync(readFileSync(process.env.GUAN_IMPORT_ARCHIVE));
-    const zip = new Map(Object.entries(entries).map(([path, bytes]) => [path, new Blob([bytes])]));
-    const data = JSON.parse(await zip.get('projects.json').text());
+    const zip = new Map(Object.entries(entries).map(([path, bytes]) => [path, entry(new Blob([bytes]))]));
+    const data = JSON.parse(await (await zip.get('projects.json').readBlob()).text());
     const prepared = prepareCanvasExport(data, zip);
     const planning = modules.load('Excel画布/商品提示词规则.ts');
     for (const node of data.projects[0].project.nodes) {
@@ -216,11 +239,11 @@ if (process.env.GUAN_IMPORT_ARCHIVE) test('用户原始ZIP在空白接收端完�
             '导入只重映射文件位置，不能使有效提示词失效或掩盖原有商品资料变更');
     }
     console.log('原始ZIP冷重开结果', await persistAndColdOpen(data, zip));
-    const media = new Map(data.projects[0].files.map(file => [file.storageKey, zip.get(file.path).slice(0, file.bytes, file.mimeType)]));
+    const media = new Map(await Promise.all(data.projects[0].files.map(async file => [file.storageKey, await zip.get(file.path).readBlob(file.mimeType)])));
     const exported = await exportPackage(data.projects[0].project, media);
     const exportedFiles = unzipSync(new Uint8Array(await exported.arrayBuffer()));
-    const roundtripZip = new Map(Object.entries(exportedFiles).map(([path, bytes]) => [path, new Blob([bytes])]));
-    const roundtripData = JSON.parse(await roundtripZip.get('projects.json').text());
+    const roundtripZip = new Map(Object.entries(exportedFiles).map(([path, bytes]) => [path, entry(new Blob([bytes]))]));
+    const roundtripData = JSON.parse(await (await roundtripZip.get('projects.json').readBlob()).text());
     assert.doesNotMatch(JSON.stringify(roundtripData), /blob:/);
     console.log('重新导出往返冷重开结果', await persistAndColdOpen(roundtripData, roundtripZip));
 });

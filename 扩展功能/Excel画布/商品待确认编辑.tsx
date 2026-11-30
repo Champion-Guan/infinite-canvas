@@ -157,7 +157,7 @@ function ConfirmationRow({ ctx, productId, field, initialVariant }: {
         </div>
         {evidence ? <p className="text-[10px] opacity-60">依据已填写；点击更新相关提示词后核对，不自动生图。</p> : null}
         {error ? <p role="alert" className="text-red-600 dark:text-red-400">{error}</p> : null}
-        <AppleModal open={evidenceOpen} title={`补充依据 · ${field.label}`} footer={null} width={560} onCancel={closeEvidence}>
+        <AppleModal open={evidenceOpen} title={`补充依据 · ${field.label}`} footer={null} width={560} centered onCancel={closeEvidence}>
             <div className="space-y-3">
                 <p className="text-xs opacity-60">影响：{docs.map(item => item.node.title || item.doc.name).join("、") || "尚未选择关联卡片"}
                     {variantId ? ` · ${variants.find(item => item.id === variantId)?.name || variantId}` : ""}</p>

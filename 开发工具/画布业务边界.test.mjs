@@ -90,16 +90,15 @@ test('确认清理保存失败后仅重试保存；节点不存在时不记录�
 test('导入期间切走原画布会停止应用，清理此次素材并保留原历史', async () => {
   let assertions = 0, applied = 0, saves = 0;
   const removed = [], errors = [], historyRef = { current: { past: [], future: [] } };
-  const importPackage = await load('画布导入/画布导入包读取.ts', {
-    '@/lib/zip': { readZip: async () => new Map([['projects.json', { text: async () => '{}' }]]) },
-  });
+  const importPackage = { readCanvasImportPackage: async () => ({ data: {}, zip: new Map() }) };
   const { useCanvasContentImport } = await load('画布导入/当前画布导入操作.ts', {
     react: hooks,
     './画布导入包读取': importPackage,
+    './导入媒体调度': { storeCanvasImportMedia: async () => {} },
     '@/services/image-storage': { setImageBlob: async () => {}, deleteStoredImages: async keys => removed.push(...keys) },
     '@/services/file-storage': { setMediaBlob: async () => {}, deleteStoredMedia: async () => {} },
     '@/lib/canvas/canvas-generation-helpers': { hydrateCanvasImages: async nodes => nodes },
-    './画布内容导入': { prepareCanvasContentImport: () => ({ nodes: [], connections: [], media: [{ key: 'image:new', blob: new Blob(['x']) }] }) },
+    './画布内容导入': { prepareCanvasContentImport: () => ({ nodes: [], connections: [], media: [{ key: 'image:new', entry: { readBlob: async () => new Blob(['x']) } }] }) },
     '../安全与批量/update-activity': { observeActivity: async (_kind, action) => action() },
     '../安全与批量/settle-activity-group': { settleActivityGroup: values => Promise.all(values) },
     '../画布布局/卡片自动避让': { placeNewCanvasNodes: (_old, nodes) => nodes },

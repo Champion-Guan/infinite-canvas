@@ -2,14 +2,15 @@ import { nanoid } from "nanoid";
 import type { CanvasNodeData, CanvasConnection } from "@/types/canvas";
 import { remapCanvasMedia } from "./便携媒体引用";
 import { portableTaskSnapshot } from "./导入任务快照";
+import type { CanvasZipIndex, PreparedCanvasMedia } from "./画布导入包读取";
 
 const nodeReferences = new Set(["groupId", "generationParamsSourceNodeId", "promptVariablePreviewNodeId", "promptVariableSourceNodeId", "promptVariablePreviewOf", "promptVariableEnglishPreviewOf", "promptVariableTranslationOf", "excelPromptBindingNodeId"]);
 
 /** 先完整校验与准备，再写入媒体或修改当前画布。 */
-export function prepareCanvasContentImport(data: unknown, zip: Map<string, Blob>, occupied: CanvasNodeData[]) {
+export function prepareCanvasContentImport(data: unknown, zip: CanvasZipIndex, occupied: CanvasNodeData[]) {
     const document = data as { app?: string; version?: number; projects?: Array<{ project: { nodes: CanvasNodeData[]; connections: CanvasConnection[] }; files: Array<{ storageKey: string; path: string; mimeType: string; bytes: number }> }> };
     if (!document || document.app !== "infinite-canvas" || document.version !== 3 || !Array.isArray(document.projects) || !document.projects.length) throw Error("请选择导出当前画布生成的 ZIP 文件");
-    const nodes: CanvasNodeData[] = [], connections: CanvasConnection[] = [], media: Array<{ key: string; blob: Blob }> = [];
+    const nodes: CanvasNodeData[] = [], connections: CanvasConnection[] = [], media: PreparedCanvasMedia[] = [];
     let right = occupied.reduce((max, node) => Math.max(max, node.position.x + node.width), 0) + 80;
     for (const item of document.projects) {
         if (!item?.project || !Array.isArray(item.project.nodes) || !Array.isArray(item.project.connections) || !Array.isArray(item.files)) throw Error("画布 ZIP 格式不完整");
@@ -19,11 +20,11 @@ export function prepareCanvasContentImport(data: unknown, zip: Map<string, Blob>
             ids.set(node.id, nanoid());
         }
         for (const file of item.files) {
-            const blob = zip.get(file.path);
-            if (typeof file.storageKey !== "string" || !/^(image|video|audio|file):/.test(file.storageKey) || keys.has(file.storageKey) || !blob || blob.size !== file.bytes || typeof file.mimeType !== "string") throw Error("画布媒体缺失或文件大小不匹配");
+            const entry = zip.get(file.path);
+            if (typeof file.storageKey !== "string" || !/^(image|video|audio|file):/.test(file.storageKey) || keys.has(file.storageKey) || !entry || entry.size !== file.bytes || typeof file.mimeType !== "string") throw Error("画布媒体缺失或文件大小不匹配");
             const key = file.storageKey.split(":")[0] + ":" + nanoid();
             keys.set(file.storageKey, key);
-            media.push({ key, blob: blob.slice(0, blob.size, file.mimeType) });
+            media.push({ key, entry, mimeType: file.mimeType });
         }
         const remap = (value: unknown, field = ""): unknown => {
             if (nodeReferences.has(field) && typeof value === "string") return ids.get(value);

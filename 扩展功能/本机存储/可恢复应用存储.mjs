@@ -86,8 +86,8 @@ export function createRecoverableApplicationStorage(options) {
     return {
       ...(typeof instance.iterateDecodedState === 'function' ? { iterateDecodedState: callback => read('iterateDecodedState', [callback]) } : {}),
       getItem: key => read('getItem', [key]), keys: () => read('keys', []), length: () => read('length', []), iterate: callback => read('iterate', [callback]),
-      setItem(key, value) {
-        return enqueue(space, () => { const snapshot = structuredClone(value); return () => instance.setItem(key, snapshot); }, value);
+      setItem(key, value, beforeChunk) {
+        return enqueue(space, () => { const snapshot = structuredClone(value); return () => instance.setItem(key, snapshot, beforeChunk); }, value);
       },
       removeItem: key => enqueue(space, () => () => instance.removeItem(key)),
       removeItems: keys => enqueue(space, () => { const snapshot = [...keys]; return () => instance.removeItems(snapshot); }),

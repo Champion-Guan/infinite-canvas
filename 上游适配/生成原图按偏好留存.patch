@@ -1,0 +1,73 @@
+diff --git a/web/src/services/image-storage.ts b/web/src/services/image-storage.ts
+index 59efa2a..fc5bd57 100644
+--- a/web/src/services/image-storage.ts
++++ b/web/src/services/image-storage.ts
+@@ -18,6 +18,7 @@ import { prepareCompatibleImage } from "@/扩展功能/媒体交付/HEIC上传
+ import { assertUploadStorageReady } from "@/扩展功能/媒体交付/上传前存储检查.mjs";
+ import { withLocalProxy } from "@/stores/use-config-store";
+ import { createImageThumbnail } from "@/lib/image-thumbnail";
++import { keepGeneratedOriginal } from "@/扩展功能/媒体交付/生成原图偏好";
+ 
+ export type UploadedImage = {
+     url: string;
+@@ -64,11 +65,11 @@ const IMAGE_TIMEOUT_ERROR = "ImageTimeoutError";
+ 
+ type StoredImagePreview = { version: number; blob?: Blob };
+ 
+-type ImageReadOptions = { signal?: AbortSignal; targetSize?: string; padding?: ImageRequestPadding; requireLocalCache?: boolean; assetProjectId?: string; registerAsset?: boolean };
++type ImageReadOptions = { signal?: AbortSignal; targetSize?: string; padding?: ImageRequestPadding; requireLocalCache?: boolean; assetProjectId?: string; registerAsset?: boolean; keepOriginal?: boolean };
+ 
+ export async function uploadGeneratedImage(input: string | Blob, options?: { signal?: AbortSignal; targetSize?: string; padding?: ImageRequestPadding }): Promise<UploadedImage> {
+     parseDeliverySize(options?.targetSize);
+-    return uploadImage(input, { ...options, requireLocalCache: true, registerAsset: false });
++    return uploadImage(input, { ...options, requireLocalCache: true, registerAsset: false, keepOriginal: keepGeneratedOriginal() });
+ }
+ 
+ export async function uploadImage(input: string | Blob, options?: ImageReadOptions): Promise<UploadedImage> {
+@@ -100,7 +101,7 @@ async function storeImage(blob: Blob, options?: ImageReadOptions): Promise<Uploa
+     const { original, delivery } = await prepareCompatibleImage(blob, options);
+     blob = delivery;
+     const storageKey = `image:${nanoid()}`;
+-    let originalStorageKey = storageKey;
++    let originalStorageKey: string | undefined;
+     let writeStarted = false;
+     let url = URL.createObjectURL(blob);
+     try {
+@@ -113,15 +114,14 @@ async function storeImage(blob: Blob, options?: ImageReadOptions): Promise<Uploa
+             blob = prepared.blob;
+             url = URL.createObjectURL(blob);
+         }
+-        // 原图和交付图只在内容对象仍相同的时候共用一个键；尺寸适配或 HEIC 转换
+-        // 会产生新的交付对象，此时必须保留原始字节，避免交付图覆盖原图。
+-        originalStorageKey = original === blob ? storageKey : `${storageKey}:original`;
++        originalStorageKey = original === blob ? storageKey : options?.keepOriginal === false ? undefined : `${storageKey}:original`;
++        const backupKey = originalStorageKey !== storageKey ? originalStorageKey : undefined;
+         throwIfAborted(options?.signal);
+         // 一次保存原始字节与最终交付图；不二次调用上传，不产生中间图副本。
+         writeStarted = true;
+         await Promise.all([
+             store.setItem(storageKey, blob),
+-            ...(originalStorageKey === storageKey ? [] : [store.setItem(originalStorageKey, original)]),
++            ...(backupKey ? [store.setItem(backupKey, original)] : []),
+         ]);
+         throwIfAborted(options?.signal);
+         objectUrls.set(storageKey, url);
+@@ -145,14 +145,16 @@ async function storeImage(blob: Blob, options?: ImageReadOptions): Promise<Uploa
+             originalHeight: originalMeta.height,
+             originalBytes: original.size,
+             originalMimeType: original.type,
+-            deliveryNote: prepared.deliveryNote,
++            deliveryNote: options?.keepOriginal === false
++                ? prepared.deliveryNote?.replace(/；(?:上游原图|生成原图)另行保留$/, "")
++                : prepared.deliveryNote,
+         };
+     } catch (error) {
+         URL.revokeObjectURL(url);
+         if (writeStarted) {
+             await Promise.all([
+                 store.removeItem(storageKey).catch(() => undefined),
+-                ...(originalStorageKey === storageKey ? [] : [store.removeItem(originalStorageKey).catch(() => undefined)]),
++                ...(originalStorageKey && originalStorageKey !== storageKey ? [store.removeItem(originalStorageKey).catch(() => undefined)] : []),
+             ]);
+         }
+         throw error;

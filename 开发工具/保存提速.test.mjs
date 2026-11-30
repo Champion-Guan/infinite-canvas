@@ -267,18 +267,19 @@ const source = readFileSync(new URL('../扩展功能/本机存储/上游浏览�
 const { code } = await transformWithEsbuild(source, '上游浏览器存储桥.ts', { loader: 'ts', format: 'cjs', target: 'es2022', tsconfigRaw: '{}' });
 async function bridge({ verifiedBaseline = false, autoAck = false, failSynchronously = () => false } = {}) {
   let time = 0, id = 0;
-  const timers = new Map(), operations = [];
+  const timers = new Map(), operations = [], listeners = new Map();
   const app = { createInstance: options => ({ iterate: async callback => {
     if (verifiedBaseline && options.storeName === 'app_state') callback('{"state":{"projects":[]}}', '画布', 1);
-  }, setItem: (key, value) => {
+  }, setItem: (key, value, beforeChunk) => {
     if (failSynchronously()) throw Error('合成提交前同步失败');
     return new Promise((resolve, reject) => {
-      operations.push({ key, value, resolve, reject });
+      operations.push({ key, value, beforeChunk, resolve, reject });
       if (autoAck) queueMicrotask(resolve);
     });
   } }),
     getStatus: () => ({ state: verifiedBaseline ? 'idle' : 'saved', pending: 0, errors: [] }), subscribe() {}, retryPending: async () => {}, flush: async () => {} };
-  const module = { exports: {} }, window = { __guanSQLiteHost: { initialize: async () => app }, dispatchEvent() {}, addEventListener() {} };
+  const module = { exports: {} }, window = { __guanSQLiteHost: { initialize: async () => app }, dispatchEvent() {},
+    addEventListener(type, callback) { listeners.set(type, callback); } };
   new Function('module', 'exports', 'window', 'setTimeout', 'clearTimeout', 'performance', 'require', code)(module, module.exports, window,
     (run, delay) => { const key = ++id; timers.set(key, { run, at: time + delay }); return key; }, key => timers.delete(key), { now: () => time },
     id => { if (id === '../Excel画布/平台规则全局状态') return { globalPlatformRules: { initialize: async () => {} } };
@@ -290,8 +291,38 @@ async function bridge({ verifiedBaseline = false, autoAck = false, failSynchrono
       time = next[1].at; timers.delete(next[0]); next[1].run(); }
     time = until;
   }
-  return { ...module.exports, operations, advance };
+  return { ...module.exports, operations, advance, activity: (type, pointerId = 1) => listeners.get(type)?.({ type, pointerId }) };
 }
+
+test('拖动没有改动时也不启动待保存的画布，停手后才编码并等真正ACK', async () => {
+  const b = await bridge(), key = 'infinite-canvas:canvas_store';
+  let encodings = 0;
+  const save = b.scheduleStateSave(key, () => { encodings++; return 'first'; });
+  b.advance(900); b.activity('pointerdown'); b.advance(2000);
+  assert.equal(encodings, 0);
+  b.activity('pointerup'); b.advance(500);
+  assert.equal(encodings, 1);
+  assert.equal(b.storageStatus().state, 'saving');
+  b.operations[0].resolve(); await save;
+  assert.equal(b.storageStatus().state, 'saved');
+});
+
+test('已启动保存处理完当前批次后让路；显式确认可恢复暂停队列', async () => {
+  const b = await bridge(), key = 'infinite-canvas:canvas_store';
+  const save = b.scheduleStateSave(key, 'first');
+  b.advance(1000); b.activity('wheel');
+  const active = b.operations[0];
+  let resumed = false;
+  const paused = active.beforeChunk().then(() => { resumed = true; });
+  b.advance(249); await Promise.resolve();
+  assert.equal(resumed, false);
+  const next = b.scheduleStateSave(key, 'latest');
+  const flush = b.flushSQLiteStorage();
+  await paused; assert.equal(resumed, true);
+  active.resolve(); await save;
+  assert.equal(b.operations[1].value, 'latest');
+  b.operations[1].resolve(); await Promise.all([next, flush]);
+});
 
 const canvasRequire = createRequire(new URL('../.运行/3100源/画布副本/web/package.json', import.meta.url));
 const canvasStoreSource = readFileSync(new URL('../.运行/3100源/画布副本/web/src/stores/canvas/use-canvas-store.ts', import.meta.url), 'utf8');

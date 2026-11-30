@@ -113,6 +113,7 @@ test('再次删除已恢复的节点只更新对应批次，其他回收节点�
 
 const serviceRoot = resolve(root, '.运行/3100源/画布副本/web/src');
 const servicePorts = {
+    '@/扩展功能/媒体交付/生成原图偏好': await load('媒体交付/生成原图偏好.ts'),
     '@/扩展功能/媒体交付/缩略图后台生成': { imagePreviewParallelism: () => 3, createImageThumbnailInBackground: (_blob, fallback) => fallback() },
     '@/扩展功能/素材/上传资产规则': await load('素材/上传资产规则.ts'),
     '@/扩展功能/媒体交付/生成图片尺寸交付.mjs': {}, '@/扩展功能/媒体交付/图片上传预检.mjs': {},

@@ -1,0 +1,34 @@
+diff --git a/web/src/components/layout/app-config-modal.tsx b/web/src/components/layout/app-config-modal.tsx
+index 05f900b..7fd7822 100644
+--- a/web/src/components/layout/app-config-modal.tsx
++++ b/web/src/components/layout/app-config-modal.tsx
+@@ -258,14 +258,6 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
+                                         </Form.Item>
+                                     ))}
+                                 </div>
+-                                <Form.Item className="mb-4">
+-                                    <div className="flex items-center justify-between gap-3">
+-                                        <span className="text-sm">{t("config.preferences.autoFocusOnSelect")}</span>
+-                                        <Switch checked={config.autoFocusOnSelect} onChange={(checked) => updateConfig("autoFocusOnSelect", checked)} />
+-                                    </div>
+-                                </Form.Item>
+-                                <div className="mb-2 text-sm font-semibold">{t("config.preferences.generation")}</div>
+-                                <div className="mb-4"><GeneratedOriginalSettings /></div>
+                                 <div className="grid gap-4 md:grid-cols-4">
+                                     <Form.Item label={t("config.preferences.canvasImageCount")} extra={t("config.preferences.canvasImageCountDescription")} className="mb-4">
+                                         <Input
+@@ -313,6 +305,14 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
+                                         </Radio>
+                                     </Radio.Group>
+                                 </Form.Item>
++                                <Form.Item className="mb-4">
++                                    <div className="flex items-center justify-between gap-3">
++                                        <span className="text-sm">{t("config.preferences.autoFocusOnSelect")}</span>
++                                        <Switch aria-label={t("config.preferences.autoFocusOnSelect")} checked={config.autoFocusOnSelect} onChange={(checked) => updateConfig("autoFocusOnSelect", checked)} />
++                                    </div>
++                                </Form.Item>
++                                <div className="mb-2 text-sm font-semibold">{t("config.preferences.generation")}</div>
++                                <div className="mb-4"><GeneratedOriginalSettings /></div>
+                                 <CanvasExportPreferences />
+                                 <SystemPromptSettings config={config} onChange={updateConfig} />
+                             </Form>

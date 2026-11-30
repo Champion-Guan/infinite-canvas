@@ -151,10 +151,10 @@ test('连续粘贴生成不同ID并各自深拷贝，位置居中且不累加Cop
     assert.equal((first.nodes[0].position.x + first.nodes[1].position.x + 100) / 2, 500);
     assert.deepEqual(api.prepareCopiedNodes({ nodes: [], connections: [] }, { x: 0, y: 0 }, []), { nodes: [], connections: [] });
 });
-function hooked(nodes, connections = []) {
+function hooked(nodes, connections = [], projectId = 'canvas') {
     const nodesRef = { current: nodes }, connectionsRef = { current: connections }, selectedNodeIdsRef = { current: new Set(nodes.map(n => n.id)) };
     const selection = [], dialogs = [], menus = []; let writes = 0;
-    const operations = api.useCanvasNodeCopy({ nodesRef, connectionsRef, selectedNodeIdsRef, getCanvasCenter: () => ({ x: 500, y: 600 }),
+    const operations = api.useCanvasNodeCopy({ projectId, nodesRef, connectionsRef, selectedNodeIdsRef, getCanvasCenter: () => ({ x: 500, y: 600 }),
         setNodes: update => { writes++; nodesRef.current = update(nodesRef.current); }, setConnections: value => { connectionsRef.current = value; },
         setSelectedNodeIds: value => selection.push([...value]), setSelectedConnectionId: () => {}, setContextMenu: value => menus.push(value), setDialogNodeId: value => dialogs.push(value) });
     return { ...operations, nodesRef, connectionsRef, selectedNodeIdsRef, selection, dialogs, menus, writes: () => writes };
@@ -181,6 +181,22 @@ test('复制操作Hook顺序及依赖完整', () => {
     const messages = new Linter().verify(readFileSync(file, 'utf8'), [{ files: ['**/*.ts'], languageOptions: { parser: ts.parser },
         plugins: { 'react-hooks': reactHooks }, rules: { 'react-hooks/rules-of-hooks': 'error', 'react-hooks/exhaustive-deps': 'error' } }], { filename: file });
     assert.deepEqual(messages, []);
+});
+
+test('跨画布粘贴保留媒体和内部连线，不误连目标中恰好同ID的卡片', () => {
+    const image = node('image', { storageKey: 'image:delivery' }, 'image');
+    const prompt = node('prompt', { generationParamsSourceNodeId: 'external', productImagePrompt: { parameterId: 'external' } });
+    const source = hooked([image, prompt, node('external')], [edge('image', 'prompt'), edge('external', 'prompt')], 'source');
+    const target = hooked([node('external')], [], 'target');
+    source.selectedNodeIdsRef.current.delete('external');
+    source.copySelectedNodes();
+    assert.equal(target.pasteCopiedNodes(), true);
+    const [, imageCopy, promptCopy] = target.nodesRef.current;
+    assert.equal(imageCopy.metadata.storageKey, 'image:delivery');
+    assert.equal(promptCopy.metadata.generationParamsSourceNodeId, undefined);
+    assert.equal(promptCopy.metadata.productImagePrompt.parameterId, '');
+    assert.deepEqual(target.connectionsRef.current.map(e => [e.fromNodeId, e.toNodeId]), [[imageCopy.id, promptCopy.id]]);
+    assert.deepEqual(source.nodesRef.current.map(n => n.id), ['image', 'prompt', 'external']);
 });
 
 test('卡片挂载保留复制/撤销快照及明确空值，记忆只补缺失键且不被旧卡倒灌', async () => {

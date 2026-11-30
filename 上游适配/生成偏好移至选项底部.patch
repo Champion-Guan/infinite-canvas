@@ -1,0 +1,33 @@
+diff --git a/web/src/components/layout/app-config-modal.tsx b/web/src/components/layout/app-config-modal.tsx
+index 7e966e2..0419cc9 100644
+--- a/web/src/components/layout/app-config-modal.tsx
++++ b/web/src/components/layout/app-config-modal.tsx
+@@ -258,6 +258,13 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
+                                         </Form.Item>
+                                     ))}
+                                 </div>
++                                <Form.Item className="mb-4">
++                                    <div className="flex items-center justify-between gap-3">
++                                        <span className="text-sm">{t("config.preferences.autoFocusOnSelect")}</span>
++                                        <Switch checked={config.autoFocusOnSelect} onChange={(checked) => updateConfig("autoFocusOnSelect", checked)} />
++                                    </div>
++                                </Form.Item>
++                                <SystemPromptSettings config={config} onChange={updateConfig} />
+                                 <div className="mb-2 text-sm font-semibold">{t("config.preferences.generation")}</div>
+                                 <div className="mb-4"><GeneratedOriginalSettings /></div>
+                                 <div className="grid gap-4 md:grid-cols-4">
+@@ -307,14 +314,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
+                                         </Radio>
+                                     </Radio.Group>
+                                 </Form.Item>
+-                                <Form.Item className="mb-4">
+-                                    <div className="flex items-center justify-between gap-3">
+-                                        <span className="text-sm">{t("config.preferences.autoFocusOnSelect")}</span>
+-                                        <Switch checked={config.autoFocusOnSelect} onChange={(checked) => updateConfig("autoFocusOnSelect", checked)} />
+-                                    </div>
+-                                </Form.Item>
+                                 <CanvasExportPreferences />
+-                                <SystemPromptSettings config={config} onChange={updateConfig} />
+                             </Form>
+                         ),
+                     },

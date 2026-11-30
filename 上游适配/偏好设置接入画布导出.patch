@@ -1,0 +1,18 @@
+diff --git a/web/src/components/layout/app-config-modal.tsx b/web/src/components/layout/app-config-modal.tsx
+index 134ff24..7e966e2 100644
+--- a/web/src/components/layout/app-config-modal.tsx
++++ b/web/src/components/layout/app-config-modal.tsx
+@@ -313,6 +313,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
+                                         <Switch checked={config.autoFocusOnSelect} onChange={(checked) => updateConfig("autoFocusOnSelect", checked)} />
+                                     </div>
+                                 </Form.Item>
++                                <CanvasExportPreferences />
+                                 <SystemPromptSettings config={config} onChange={updateConfig} />
+                             </Form>
+                         ),
+@@ -536,4 +537,4 @@ function formatBytes(bytes: number) {
+     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)}KB`;
+     return `${(bytes / 1024 / 1024).toFixed(1)}MB`;
+ }
+-import { GeneratedOriginalSettings } from "@/扩展功能/媒体交付/生成原图设置";
++import { CanvasExportPreferences, GeneratedOriginalSettings } from "@/扩展功能/媒体交付/生成原图设置";

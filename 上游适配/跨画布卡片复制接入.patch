@@ -1,0 +1,13 @@
+diff --git a/web/src/pages/canvas/project.tsx b/web/src/pages/canvas/project.tsx
+index bf97822..3ca0851 100644
+--- a/web/src/pages/canvas/project.tsx
++++ b/web/src/pages/canvas/project.tsx
+@@ -1223,7 +1223,7 @@ function InfiniteCanvasPage() {
+     }, [deleteNodes, deselectCanvas]);
+ 
+     const { duplicateNode, copySelectedNodes, pasteCopiedNodes } = useCanvasNodeCopy({
+-        nodesRef, connectionsRef, selectedNodeIdsRef, getCanvasCenter, setNodes, setConnections,
++        projectId, nodesRef, connectionsRef, selectedNodeIdsRef, getCanvasCenter, setNodes, setConnections,
+         setSelectedNodeIds, setSelectedConnectionId, setContextMenu, setDialogNodeId,
+     });
+ 

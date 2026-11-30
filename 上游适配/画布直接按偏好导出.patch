@@ -1,0 +1,57 @@
+diff --git a/web/src/pages/canvas/project.tsx b/web/src/pages/canvas/project.tsx
+index 7eb45b4..bf97822 100644
+--- a/web/src/pages/canvas/project.tsx
++++ b/web/src/pages/canvas/project.tsx
+@@ -129,7 +129,7 @@ import { usePluginHost } from "@/pages/canvas/hooks/use-plugin-host";
+ import { buildNodeMentionReferences, getGroupResourceNodes, isCanvasReferenceNode, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
+ import { buildCanvasNodeRenderDependencies, reuseCanvasResourceReferences } from "@/扩展功能/画布交互/画布节点渲染依赖";
+ import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
+-import type { CanvasExportScope } from "@/扩展功能/媒体交付/画布导出范围";
++import { readCanvasExportPreferences } from "@/扩展功能/媒体交付/画布导出范围";
+ import { GENERATED_CONNECTION_DELETE_NOTICE, isGeneratedResultConnection, useCanvasConnectionDeletion } from "@/扩展功能/画布生成/生成连线保护";
+ import { applyNodeConfigPatch, audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
+ import { resolveGenerationChannelMetadata } from "@/扩展功能/画布生成/配置节点状态显示";
+@@ -1329,12 +1329,12 @@ function InfiniteCanvasPage() {
+ 
+     const organizeOverlappingNodes = useCanvasNodeArrangement({ historyRef, createHistoryEntry, applyHistory, message, size, setViewport, setSelectedNodeIds });
+ 
+-    const runProjectExport = useCallback(protectProductCanvasWork(projectId, async (scope: CanvasExportScope) => {
++    const exportCurrentProject = useCallback(protectProductCanvasWork(projectId, async () => {
+         const project = useCanvasStore.getState().projects.find((item) => item.id === projectId);
+         if (!project) return message.error(t("canvas.projectPage.notFound"));
+         const hide = message.loading(t("canvas.projectPage.exporting"), 0);
+         try {
+-            await exportCanvasProjects([project], project.title || t("canvas.title"), scope);
++            await exportCanvasProjects([project], project.title || t("canvas.title"), readCanvasExportPreferences());
+             message.success(t("canvas.projectPage.exported"));
+         } catch (error) {
+             console.error(error);
+@@ -1344,28 +1344,6 @@ function InfiniteCanvasPage() {
+         }
+     }), [message, projectId, t]);
+ 
+-    const exportCurrentProject = useCallback(() => {
+-        const scope: CanvasExportScope = {};
+-        modal.confirm({
+-            title: "导出画布",
+-            content: (
+-                <div className="grid gap-2">
+-                    <label className="flex items-center gap-2">
+-                        <input type="checkbox" onChange={event => { scope.includeOriginals = event.target.checked; }} />
+-                        包含生成原图
+-                    </label>
+-                    <label className="flex items-center gap-2">
+-                        <input type="checkbox" onChange={event => { scope.includeTrash = event.target.checked; }} />
+-                        包含回收站
+-                    </label>
+-                </div>
+-            ),
+-            okText: "导出",
+-            cancelText: "取消",
+-            onOk: async () => { await runProjectExport(scope); },
+-        });
+-    }, [modal, runProjectExport]);
+-
+     const assertImportTarget = useCallback(() => {
+         const surface = surfaceRef.current;
+         if (!surface.mounted || !surface.active || surface.projectId !== projectId || restoredProjectIdRef.current !== projectId || !useCanvasStore.getState().openProject(projectId)) throw new Error("原画布已关闭或切换，请回到原画布重试。");

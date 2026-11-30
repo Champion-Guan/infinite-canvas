@@ -1,0 +1,17 @@
+diff --git a/web/src/components/layout/app-config-modal.tsx b/web/src/components/layout/app-config-modal.tsx
+index be3ccde..134ff24 100644
+--- a/web/src/components/layout/app-config-modal.tsx
++++ b/web/src/components/layout/app-config-modal.tsx
+@@ -259,6 +259,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
+                                     ))}
+                                 </div>
+                                 <div className="mb-2 text-sm font-semibold">{t("config.preferences.generation")}</div>
++                                <div className="mb-4"><GeneratedOriginalSettings /></div>
+                                 <div className="grid gap-4 md:grid-cols-4">
+                                     <Form.Item label={t("config.preferences.canvasImageCount")} extra={t("config.preferences.canvasImageCountDescription")} className="mb-4">
+                                         <Input
+@@ -535,3 +536,4 @@ function formatBytes(bytes: number) {
+     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)}KB`;
+     return `${(bytes / 1024 / 1024).toFixed(1)}MB`;
+ }
++import { GeneratedOriginalSettings } from "@/扩展功能/媒体交付/生成原图设置";

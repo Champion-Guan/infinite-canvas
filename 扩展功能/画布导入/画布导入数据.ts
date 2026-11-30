@@ -2,12 +2,13 @@ import { nanoid } from "nanoid";
 import type { CanvasExportFile } from "@/types/canvas-export";
 import { remapCanvasMedia } from "./便携媒体引用";
 import { portableTaskSnapshot } from "./导入任务快照";
+import type { CanvasZipIndex, PreparedCanvasMedia } from "./画布导入包读取";
 
 // Validate the entire package before writing files. Imported media always gets new keys.
-export function prepareCanvasExport(data: unknown, zip: Map<string, Blob>, missingMedia: ReadonlyMap<string, string> = new Map()) {
+export function prepareCanvasExport(data: unknown, zip: CanvasZipIndex, missingMedia: ReadonlyMap<string, string> = new Map()) {
     const document = data as Partial<CanvasExportFile> | null;
     if (!document || document.app !== "infinite-canvas" || document.version !== 3 || !Array.isArray(document.projects) || !document.projects.length) throw new Error("请选择有效的画布 ZIP 文件");
-    const media: Array<{ key: string; blob: Blob }> = [];
+    const media: PreparedCanvasMedia[] = [];
     const projects = document.projects.map((item) => {
         const project = item?.project;
         if (!project || typeof project.title !== "string" || !Array.isArray(project.nodes) || !Array.isArray(project.connections) || !Array.isArray(item.files)) throw new Error("画布 ZIP 格式不完整");
@@ -28,11 +29,11 @@ export function prepareCanvasExport(data: unknown, zip: Map<string, Blob>, missi
         const keys = new Map<string, string>();
         const files = item.files.map((file) => {
             if (!file || typeof file.storageKey !== "string" || !/^(image|video|audio|file):/.test(file.storageKey) || keys.has(file.storageKey) || typeof file.path !== "string" || typeof file.mimeType !== "string") throw new Error("画布媒体清单无效");
-            const blob = zip.get(file.path);
-            if (!blob || blob.size !== file.bytes) throw new Error(`画布媒体缺失或大小不匹配：${file.path}`);
+            const entry = zip.get(file.path);
+            if (!entry || entry.size !== file.bytes) throw new Error(`画布媒体缺失或大小不匹配：${file.path}`);
             const storageKey = `${file.storageKey.split(":")[0]}:${nanoid()}`;
             keys.set(file.storageKey, storageKey);
-            media.push({ key: storageKey, blob: blob.slice(0, blob.size, file.mimeType) });
+            media.push({ key: storageKey, entry, mimeType: file.mimeType });
             return { ...file, storageKey };
         });
         return { project: { ...portableTaskSnapshot(remapCanvasMedia(project, keys, missingMedia)), ...dates }, files };

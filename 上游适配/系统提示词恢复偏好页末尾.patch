@@ -1,0 +1,20 @@
+diff --git a/web/src/components/layout/app-config-modal.tsx b/web/src/components/layout/app-config-modal.tsx
+index 0419cc9..05f900b 100644
+--- a/web/src/components/layout/app-config-modal.tsx
++++ b/web/src/components/layout/app-config-modal.tsx
+@@ -264,7 +264,6 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
+                                         <Switch checked={config.autoFocusOnSelect} onChange={(checked) => updateConfig("autoFocusOnSelect", checked)} />
+                                     </div>
+                                 </Form.Item>
+-                                <SystemPromptSettings config={config} onChange={updateConfig} />
+                                 <div className="mb-2 text-sm font-semibold">{t("config.preferences.generation")}</div>
+                                 <div className="mb-4"><GeneratedOriginalSettings /></div>
+                                 <div className="grid gap-4 md:grid-cols-4">
+@@ -315,6 +314,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
+                                     </Radio.Group>
+                                 </Form.Item>
+                                 <CanvasExportPreferences />
++                                <SystemPromptSettings config={config} onChange={updateConfig} />
+                             </Form>
+                         ),
+                     },

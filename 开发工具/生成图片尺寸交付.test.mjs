@@ -20,7 +20,7 @@ globalThis.document = { createElement() { return {
   toBlob(callback, mime) { assert.equal(mime, 'image/png'); onEncode?.(); callback(encodeError ? null : encoded); },
 }; } };
 
-async function fixture({ width = 1086, height = 1448, failAt, failFetch = false, compatible = prepareCompatibleImage, abortOnWrite } = {}) {
+async function fixture({ width = 1086, height = 1448, failAt, failFetch = false, compatible = prepareCompatibleImage, abortOnWrite, keepOriginal = true } = {}) {
   const media = new Map(), writes = [], removed = [], urls = new Map();
   const { code } = await transformWithEsbuild(await readFile(new URL('../.运行/3100源/画布副本/web/src/services/image-storage.ts', import.meta.url), 'utf8'), 'storage.ts', { loader: 'ts', format: 'cjs', target: 'es2022', tsconfigRaw: '{}' });
   const rules = { exports: {} };
@@ -28,6 +28,7 @@ async function fixture({ width = 1086, height = 1448, failAt, failFetch = false,
   new Function('module', 'exports', rulesCode)(rules, rules.exports);
   let id = 0;
   const dependencies = {
+    '@/扩展功能/媒体交付/生成原图偏好': { keepGeneratedOriginal: () => keepOriginal },
     '@/扩展功能/媒体交付/缩略图后台生成': {
       createImageThumbnailInBackground: (_blob, fallback) => fallback(), imagePreviewParallelism: () => 3,
     },
@@ -60,6 +61,16 @@ async function fixture({ width = 1086, height = 1448, failAt, failFetch = false,
   }, module, module.exports, URLPort);
   return { ...module.exports, media, writes, removed, urls };
 }
+
+test('关闭生成原图留存后只写交付图，原图即交付图时共用同一份', async () => {
+  const fixtureWithPreferenceOff = await fixture({ keepOriginal: false });
+  const resized = await fixtureWithPreferenceOff.uploadGeneratedImage(original, { targetSize: '900x1200' });
+  assert.equal(resized.originalStorageKey, undefined);
+  assert.deepEqual([...fixtureWithPreferenceOff.media.keys()], [resized.storageKey]);
+  const unchanged = await fixtureWithPreferenceOff.uploadGeneratedImage(original);
+  assert.equal(unchanged.originalStorageKey, unchanged.storageKey);
+  assert.deepEqual([...fixtureWithPreferenceOff.media.keys()], [resized.storageKey, unchanged.storageKey]);
+});
 
 test('原始900×1200无需对齐16；比例/auto没有交付目标，尺寸上限受保护', () => {
   for (const value of ['900x1200', '900 × 1200', '900 X 1200']) assert.deepEqual(parseDeliverySize(value), { width: 900, height: 1200 });

@@ -1,13 +1,16 @@
 // 整卡复制与多选粘贴共用原节点事务；副本只复用内容，不接管原生成任务。
-import { useCallback, useRef, type Dispatch, type RefObject, type SetStateAction } from "react";
+import { useCallback, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { nanoid } from "nanoid";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type ContextMenuState, type Position } from "@/types/canvas";
 import { remapCopiedExcelRelations } from "../Excel画布/Excel卡片事务";
 import { copiedProductPlanningPatch } from "../Excel画布/商品策划副本规则";
 
 type Clipboard = { nodes: CanvasNodeData[]; connections: CanvasConnection[] };
+let canvasClipboard: { projectId: string; snapshot: Clipboard } | null = null;
+
 type Setter<T> = Dispatch<SetStateAction<T>>;
 type CopyPort = {
+    projectId: string;
     nodesRef: RefObject<CanvasNodeData[]>;
     connectionsRef: RefObject<CanvasConnection[]>;
     selectedNodeIdsRef: RefObject<Set<string>>;
@@ -49,7 +52,7 @@ function copyContent(source: CanvasNodeData): CanvasNodeData {
     return node;
 }
 
-function copyRelations(node: CanvasNodeData, idMap: Map<string, string>, existingIds: Set<string>, keepGroup: boolean): CanvasNodeData {
+function copyRelations(node: CanvasNodeData, idMap: Map<string, string>, existingIds: Set<string>, keepGroup: boolean, crossCanvas = false): CanvasNodeData {
     node = remapCopiedExcelRelations(node, idMap);
     const metadata = node.metadata;
     if (!metadata) return node;
@@ -61,25 +64,25 @@ function copyRelations(node: CanvasNodeData, idMap: Map<string, string>, existin
     }
     if (!metadata.excelPromptBindingNodeId) metadata.excelPromptResolved = undefined;
     const prompt = (metadata as typeof metadata & { productImagePrompt?: { parameterId: string } }).productImagePrompt;
-    if (prompt && idMap.has(prompt.parameterId))
+    if (prompt && (crossCanvas || idMap.has(prompt.parameterId)))
         (metadata as typeof metadata & { productImagePrompt: typeof prompt }).productImagePrompt =
-            { ...prompt, parameterId: idMap.get(prompt.parameterId)! };
+            { ...prompt, parameterId: idMap.get(prompt.parameterId) ?? "" };
     return node;
 }
 
-export function prepareCopiedNodes(clipboard: Clipboard, center: Position, current: CanvasNodeData[], edgeId = nanoid): Clipboard {
+export function prepareCopiedNodes(clipboard: Clipboard, center: Position, current: CanvasNodeData[], edgeId = nanoid, crossCanvas = false): Clipboard {
     if (!clipboard.nodes.length) return { nodes: [], connections: [] };
     const left = Math.min(...clipboard.nodes.map(node => node.position.x)), top = Math.min(...clipboard.nodes.map(node => node.position.y));
     const right = Math.max(...clipboard.nodes.map(node => node.position.x + node.width)), bottom = Math.max(...clipboard.nodes.map(node => node.position.y + node.height));
     const dx = center.x - (left + right) / 2, dy = center.y - (top + bottom) / 2;
     const idMap = new Map(clipboard.nodes.map(node => [node.id, edgeId()]));
-    const existing = new Set([...current.map(node => node.id), ...idMap.values()]);
+    const existing = new Set([...idMap.values(), ...(crossCanvas ? [] : current.map(node => node.id))]);
     const nodes = clipboard.nodes.map(source => {
         const node = copyContent(source);
         node.id = idMap.get(source.id)!;
         node.title = source.title.endsWith(" Copy") ? source.title : `${source.title} Copy`;
         node.position = { x: source.position.x + dx, y: source.position.y + dy };
-        return copyRelations(node, idMap, existing, false);
+        return copyRelations(node, idMap, existing, false, crossCanvas);
     });
     const connections = clipboard.connections.flatMap(edge => {
         const toNodeId = idMap.get(edge.toNodeId), fromNodeId = idMap.get(edge.fromNodeId) ?? edge.fromNodeId;
@@ -88,8 +91,7 @@ export function prepareCopiedNodes(clipboard: Clipboard, center: Position, curre
     return { nodes, connections };
 }
 
-export function useCanvasNodeCopy({ nodesRef, connectionsRef, selectedNodeIdsRef, getCanvasCenter, setNodes, setConnections, setSelectedNodeIds, setSelectedConnectionId, setContextMenu, setDialogNodeId }: CopyPort) {
-    const clipboardRef = useRef<Clipboard | null>(null);
+export function useCanvasNodeCopy({ projectId, nodesRef, connectionsRef, selectedNodeIdsRef, getCanvasCenter, setNodes, setConnections, setSelectedNodeIds, setSelectedConnectionId, setContextMenu, setDialogNodeId }: CopyPort) {
     const appendCopy = useCallback((copy: Clipboard, closeMenu: boolean) => {
         if (!copy.nodes.length) return;
         setNodes(previous => [...previous, ...copy.nodes]);
@@ -116,14 +118,15 @@ export function useCanvasNodeCopy({ nodesRef, connectionsRef, selectedNodeIdsRef
 
     const copySelectedNodes = useCallback(() => {
         const snapshot = captureCopiedNodes(nodesRef.current, connectionsRef.current, selectedNodeIdsRef.current);
-        if (snapshot) clipboardRef.current = snapshot;
-    }, [nodesRef, connectionsRef, selectedNodeIdsRef]);
+        if (snapshot) canvasClipboard = { projectId, snapshot };
+    }, [projectId, nodesRef, connectionsRef, selectedNodeIdsRef]);
 
     const pasteCopiedNodes = useCallback(() => {
-        if (!clipboardRef.current?.nodes.length) return false;
-        appendCopy(prepareCopiedNodes(clipboardRef.current, getCanvasCenter(), nodesRef.current), true);
+        if (!canvasClipboard) return false;
+        const { projectId: sourceId, snapshot } = canvasClipboard;
+        appendCopy(prepareCopiedNodes(snapshot, getCanvasCenter(), nodesRef.current, nanoid, sourceId !== projectId), true);
         return true;
-    }, [appendCopy, getCanvasCenter, nodesRef]);
+    }, [appendCopy, getCanvasCenter, nodesRef, projectId]);
 
     return { duplicateNode, copySelectedNodes, pasteCopiedNodes };
 }

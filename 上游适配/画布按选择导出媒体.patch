@@ -1,0 +1,30 @@
+diff --git a/web/src/lib/canvas/canvas-export.ts b/web/src/lib/canvas/canvas-export.ts
+index b237cc3..be49cdd 100644
+--- a/web/src/lib/canvas/canvas-export.ts
++++ b/web/src/lib/canvas/canvas-export.ts
+@@ -9,6 +9,7 @@ import type { CanvasExportAsset, CanvasExportFile } from "@/types/canvas-export"
+ import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
+ import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
+ import { collectCanvasStorageKeys, remapCanvasMedia } from "@/扩展功能/画布导入/便携媒体引用";
++import { scopeCanvasExport, type CanvasExportScope } from "@/扩展功能/媒体交付/画布导出范围";
+ 
+ async function* canvasArchiveEntries(projects: CanvasProject[]) {
+     const exportedProjects: CanvasExportFile["projects"] = [];
+@@ -30,7 +31,7 @@ async function* canvasArchiveEntries(projects: CanvasProject[]) {
+     yield { name: "projects.json", blob: new Blob([JSON.stringify(data)]) };
+ }
+ 
+-export async function exportCanvasProjects(projects: CanvasProject[], fileName = i18n.t("canvas.export.defaultProjectName")) {
++export async function exportCanvasProjects(projects: CanvasProject[], fileName = i18n.t("canvas.export.defaultProjectName"), scope?: CanvasExportScope) {
+     const parts: BlobPart[] = [];
+     const chunkSize = 4 * 1024 * 1024;
+     const zip32Limit = 0xffffffff;
+@@ -48,7 +49,7 @@ export async function exportCanvasProjects(projects: CanvasProject[], fileName =
+     });
+     let nextYield = performance.now() + 16;
+     try {
+-        for await (const { name, blob } of canvasArchiveEntries(projects)) {
++        for await (const { name, blob } of canvasArchiveEntries(projects.map(project => scopeCanvasExport(project, scope)))) {
+             if (++count >= 0xffff || outputSize + blob.size >= zip32Limit) throw sizeError();
+             const entry = new ZipPassThrough(name);
+             archive.add(entry);

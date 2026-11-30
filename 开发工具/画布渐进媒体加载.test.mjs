@@ -60,6 +60,7 @@ async function loadImageStorage(createImageThumbnail) {
     const cacheCode = await transformWithEsbuild(readFileSync(cacheFile, "utf8"), cacheFile, { loader: "ts", format: "cjs", target: "es2022", tsconfigRaw: "{}" });
     new Function("module", "exports", "FileReader", cacheCode.code)(cacheModule, cacheModule.exports, Reader);
     const dependencies = {
+        "@/扩展功能/媒体交付/生成原图偏好": variantModules().load("媒体交付/生成原图偏好.ts"),
         "@/扩展功能/媒体交付/缩略图后台生成": {
             createImageThumbnailInBackground: (_blob, fallback) => fallback(), imagePreviewParallelism: () => 3,
         },

@@ -1,8 +1,8 @@
 // 当前画布ZIP追加及失败素材回收；与顶栏新建产品导入分开。
 import { useCallback, useRef } from "react";
-import { readCanvasImportPackage } from "./画布导入包读取";
-import { setImageBlob, deleteStoredImages } from "@/services/image-storage";
-import { setMediaBlob, deleteStoredMedia } from "@/services/file-storage";
+import { readCanvasImportPackage, type PreparedCanvasMedia } from "./画布导入包读取";
+import { deleteStoredImages } from "@/services/image-storage";
+import { deleteStoredMedia } from "@/services/file-storage";
 import { hydrateCanvasImages } from "@/lib/canvas/canvas-generation-helpers";
 import { prepareCanvasContentImport } from "./画布内容导入";
 import { observeActivity } from "../安全与批量/update-activity";
@@ -10,6 +10,7 @@ import { settleActivityGroup } from "../安全与批量/settle-activity-group";
 import { placeNewCanvasNodes } from "../画布布局/卡片自动避让";
 import { saveProductCanvas } from "../产品/产品操作";
 import type { CanvasHistoryPort, CanvasHistorySnapshot } from "../扩展边界/画布历史接口";
+import { storeCanvasImportMedia } from "./导入媒体调度";
 
 export function useCanvasContentImport<T extends CanvasHistorySnapshot>({ projectId, nodesRef, historyRef, createHistoryEntry, applyHistory, setSelectedNodeIds, assertImportTarget, message }: CanvasHistoryPort<T>) {
     const contentInputRef = useRef<HTMLInputElement>(null);
@@ -18,7 +19,7 @@ export function useCanvasContentImport<T extends CanvasHistorySnapshot>({ projec
         if (!file || contentImportBusyRef.current) return;
         contentImportBusyRef.current = true;
         const hide = message.loading("正在导入画布内容…", 0);
-        let media: Array<{ key: string; blob: Blob }> = [];
+        let media: PreparedCanvasMedia[] = [];
         let applied = false;
         try {
             await observeActivity("storage", async () => {
@@ -28,7 +29,7 @@ export function useCanvasContentImport<T extends CanvasHistorySnapshot>({ projec
                 const prepared = prepareCanvasContentImport(data, zip, nodesRef.current);
                 assertImportTarget();
                 media = prepared.media;
-                await settleActivityGroup(media.map(({ key, blob }) => key.startsWith("image:") ? setImageBlob(key, blob) : setMediaBlob(key, blob)));
+                await storeCanvasImportMedia(media);
                 const imported = await hydrateCanvasImages(prepared.nodes);
                 assertImportTarget();
                 const before = createHistoryEntry();

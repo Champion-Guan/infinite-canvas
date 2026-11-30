@@ -75,7 +75,8 @@ export function createApplicationStorage({ client, secretPort, readBlobUrl, defe
     space.tail = tracked.then(() => {}, () => {});
     return tracked;
   }
-  async function commit(space, entries) {
+  async function commit(space, entries, beforeChunk) {
+    await beforeChunk?.();
     const value = { format: APPLICATION_STORAGE_FORMAT, namespace: space.name, entries: [...entries] };
     const mediaIds = [...new Set([...entries.values()].flatMap(entry => entry.mediaIds))].sort();
     // 请求前完成协议/大小检查，失败不成为一个结果不明的操作。
@@ -84,6 +85,7 @@ export function createApplicationStorage({ client, secretPort, readBlobUrl, defe
     if (hash === space.savedHash) return;
     const write = { collection: 'extension', id: space.id, value, mediaIds, expectedRevision: space.revision, operationId: crypto.randomUUID() };
     space.blocked = { write, entries, hash };
+    await beforeChunk?.();
     return retryWrite(space);
   }
   async function retryWrite(space) {
@@ -109,18 +111,19 @@ export function createApplicationStorage({ client, secretPort, readBlobUrl, defe
           return storeName === 'app_state' && jsonStores.has(key) ? JSON.stringify(value) : value;
         });
       },
-      setItem(key, value) {
+      setItem(key, value, beforeChunk) {
         requireValue(typeof key === 'string' && key.length > 0 && key.length <= 512, 'invalid_key', '记录键无效。');
         // 在入队前快照，防止调用者随后原地修改对象导致保存内容漂移。
         const snapshot = structuredClone(value === undefined ? null : value);
         return queue(space, async () => {
+          await beforeChunk?.();
           let decoded = snapshot;
           if (storeName === 'app_state' && jsonStores.has(key)) {
             requireValue(typeof snapshot === 'string', 'invalid_state', 'Zustand持久状态必须为JSON字符串。');
             try { decoded = JSON.parse(snapshot); } catch { throw new StorageError('invalid_state', 'Zustand持久状态不是有效JSON。'); }
           }
-          const encoded = await codec.encode(decoded, { credential: /(?:^|[:-])(?:api[_-]?key|password|token|secret)$/i.test(key) }), entries = new Map(space.entries);
-          entries.set(key, encoded); await commit(space, entries); return value;
+          const encoded = await codec.encode(decoded, { credential: /(?:^|[:-])(?:api[_-]?key|password|token|secret)$/i.test(key), beforeChunk }), entries = new Map(space.entries);
+          entries.set(key, encoded); await commit(space, entries, beforeChunk); return value;
         });
       },
       removeItem(key) { return queue(space, async () => { const entries = new Map(space.entries); entries.delete(key); await commit(space, entries); }); },

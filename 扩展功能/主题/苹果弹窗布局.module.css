@@ -2,6 +2,14 @@
     overflow: hidden;
 }
 
+/* Product portals start below the workbench header. */
+:global([data-product-active]) > :global(.ant-modal-root) > .wrapper {
+    position: absolute;
+    inset: 0;
+    box-sizing: border-box;
+    padding-block: 12px;
+}
+
 .window {
     top: 0;
     padding-bottom: 0;

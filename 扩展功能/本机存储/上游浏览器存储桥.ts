@@ -10,7 +10,7 @@ function shouldSkipStorageRemove(cache: ReadonlyMap<string, string>, failed: Rea
 export interface SQLiteInstance {
     getItem<T>(key: string): Promise<T | null>;
     keys(): Promise<string[]>;
-    setItem<T>(key: string, value: T): Promise<T>;
+    setItem<T>(key: string, value: T, beforeChunk?: () => Promise<void> | undefined): Promise<T>;
     removeItem(key: string): Promise<unknown>;
     removeItems(keys: string[]): Promise<unknown>;
     clear(): Promise<unknown>;
@@ -39,8 +39,32 @@ const stateCache = new Map<string, string>(), preferencesCache = new Map<string,
 const decodedStateCache = new Map<string, unknown>();
 const writes = new Set<Promise<unknown>>(), failed = new Map<string, unknown>();
 type StateSaveValue = string | (() => string);
-const scheduled = new Map<string, { value: StateSaveValue; timer: ReturnType<typeof setTimeout>; resolve: () => void; reject: (reason: unknown) => void; promise: Promise<void> }>();
+const scheduled = new Map<string, { value: StateSaveValue; due: number; timer: ReturnType<typeof setTimeout>; resolve: () => void; reject: (reason: unknown) => void; promise: Promise<void> }>();
 export const CANVAS_SAVE_QUIET_MS = 1000;
+const INPUT_QUIET_MS = 250;
+let lastInput = -Infinity, forcing = 0;
+const pointers = new Set<number>();
+const pausedChunks = new Set<() => void>();
+function busyFor() { return forcing ? 0 : pointers.size ? INPUT_QUIET_MS : Math.max(0, INPUT_QUIET_MS - (performance.now() - lastInput)); }
+function resumeChunks() { for (const resume of pausedChunks) resume(); }
+function waitForQuiet(): Promise<void> | undefined {
+    if (!busyFor()) return;
+    return new Promise(resolve => {
+        let timer: ReturnType<typeof setTimeout>;
+        const resume = () => {
+            clearTimeout(timer);
+            const remaining = busyFor();
+            if (remaining) timer = setTimeout(resume, remaining);
+            else { pausedChunks.delete(resume); resolve(); }
+        };
+        pausedChunks.add(resume);
+        resume();
+    });
+}
+async function forceWrites<T>(run: () => Promise<T>) {
+    forcing++; resumeChunks();
+    try { return await run(); } finally { forcing--; }
+}
 const encodingFailures = new Map<string, StateSaveValue>();
 const activeSaves = new Set<string>();
 let retryFlight: Promise<void> | null = null;
@@ -133,7 +157,23 @@ export async function initializeSQLiteApplication() {
         }
     } });
     candidate.subscribe(statusChanged);
-    window.addEventListener("beforeunload", event => { const status = storageStatus(); if (status.state === "saving" || status.state === "error") { event.preventDefault(); event.returnValue = ""; } });
+    const activity = (event: Event) => {
+        if (event.type === "blur" && event.target !== window) return;
+        const pointer = event as PointerEvent;
+        if (event.type === "pointerdown") pointers.add(pointer.pointerId);
+        if (event.type === "pointerup" || event.type === "pointercancel") pointers.delete(pointer.pointerId);
+        if (event.type === "blur") pointers.clear();
+        lastInput = performance.now();
+    };
+    for (const event of ["pointerdown", "pointerup", "pointercancel", "wheel", "keydown", "input", "blur"])
+        window.addEventListener(event, activity, { capture: true, passive: true });
+    window.addEventListener("beforeunload", event => { const status = storageStatus(); if (status.state === "saving" || status.state === "error") { event.preventDefault(); event.returnValue = ""; void flushSQLiteStorage().catch(() => {}); } });
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "hidden" && storageStatus().state === "saving") {
+            pointers.clear();
+            void flushSQLiteStorage().catch(() => {});
+        }
+    });
     statusChanged();
 }
 export const sqliteStateStorage = {
@@ -149,13 +189,13 @@ export const sqliteStateStorage = {
         if (value === undefined) return null;
         return value as T;
     },
-    setItem(key: string, value: string) {
+    setItem(key: string, value: string, beforeChunk?: () => Promise<void> | undefined) {
         ready();
         decodedStateCache.delete(key);
         const failureKey = "state:" + key;
         if (shouldSkipStorageWrite(stateCache, failed, key, value, failureKey)) return Promise.resolve();
         stateCache.set(key, value);
-        return track(failureKey, appState.setItem(key, value).then(() => {}));
+        return track(failureKey, appState.setItem(key, value, beforeChunk).then(() => {}));
     },
     removeItem(key: string) {
         ready();
@@ -187,8 +227,19 @@ export const sessionMemory = { getItem: (key: string) => sessionCache.get(key) ?
 export const sqliteForage = { createInstance(options: { name?: string; storeName?: string }) { return ready().createInstance(options); } };
 function startScheduled(key: string) {
     const entry = scheduled.get(key); if (!entry || activeSaves.has(key)) return;
+    const remaining = busyFor();
+    if (remaining && key === "infinite-canvas:canvas_store") {
+        clearTimeout(entry.timer);
+        entry.timer = setTimeout(() => startScheduled(key), remaining);
+        return;
+    }
     clearTimeout(entry.timer); scheduled.delete(key); activeSaves.add(key);
-    const finish = () => { activeSaves.delete(key); startScheduled(key); statusChanged(); };
+    const finish = () => {
+        activeSaves.delete(key);
+        const next = scheduled.get(key);
+        if (next && (forcing || next.due <= performance.now())) startScheduled(key);
+        statusChanged();
+    };
     let value: string;
     try {
         // 合并不可变快照后才编码，避免每次编辑遍历整份产品数据。
@@ -201,7 +252,7 @@ function startScheduled(key: string) {
     }
     // 只合并尚未发送的完整快照；在途及失败操作保留原恢复队列和operationId。
     let write: Promise<void>;
-    try { write = sqliteStateStorage.setItem(key, value); }
+    try { write = sqliteStateStorage.setItem(key, value, key === "infinite-canvas:canvas_store" ? waitForQuiet : undefined); }
     catch (error) {
         encodingFailures.set(key, value); failed.set("state:" + key, error);
         finish(); entry.reject(error); return;
@@ -215,24 +266,30 @@ export function scheduleStateSave(key: string, value: StateSaveValue) {
     encodingFailures.delete(key);
     const existing = scheduled.get(key);
     // 仅在停止输入一秒后提交；持续输入会不断重置计时器，在途期间只保留最新候选。
-    if (existing) { existing.value = value; clearTimeout(existing.timer); existing.timer = setTimeout(() => startScheduled(key), CANVAS_SAVE_QUIET_MS); return existing.promise; }
+    const due = performance.now() + CANVAS_SAVE_QUIET_MS;
+    if (existing) { existing.value = value; existing.due = due; clearTimeout(existing.timer); existing.timer = setTimeout(() => startScheduled(key), CANVAS_SAVE_QUIET_MS); return existing.promise; }
     let resolve!: () => void, reject!: (reason: unknown) => void;
     const promise = new Promise<void>((success, failure) => { resolve = success; reject = failure; });
-    scheduled.set(key, { value, timer: setTimeout(() => startScheduled(key), CANVAS_SAVE_QUIET_MS), resolve, reject, promise });
+    scheduled.set(key, { value, due, timer: setTimeout(() => startScheduled(key), CANVAS_SAVE_QUIET_MS), resolve, reject, promise });
     promise.catch(() => {}); statusChanged(); return promise;
 }
-export async function flushSQLiteStorage() {
+export async function flushSQLiteStorage(options?: { background?: boolean }) {
     ready();
-    do { for (const key of [...scheduled.keys()]) startScheduled(key); await Promise.all([...writes]); }
-    while (writes.size || scheduled.size);
-    await runtime!.flush();
-    if (failed.size || writes.size || scheduled.size) throw new Error("本机保存尚未确认，不能继续关闭或切换服务。");
+    const drain = async () => {
+        do {
+            if (!options?.background) for (const key of [...scheduled.keys()]) startScheduled(key);
+            await Promise.all([...writes, ...[...scheduled.values()].map(entry => entry.promise)]);
+        } while (writes.size || scheduled.size);
+        await runtime!.flush();
+        if (failed.size || writes.size || scheduled.size) throw new Error("本机保存尚未确认，不能继续关闭或切换服务。");
+    };
+    await (options?.background ? drain() : forceWrites(drain));
 }
 function retryStorage(reconnect: boolean): Promise<void> {
     const app = ready();
     if (!retryFlight) {
         reconnecting = reconnect; reconnectError = null;
-        retryFlight = (async () => {
+        retryFlight = forceWrites(async () => {
             for (const [key, value] of encodingFailures) scheduleStateSave(key, value);
             for (const key of [...scheduled.keys()]) startScheduled(key);
             await Promise.allSettled([...writes]);
@@ -278,7 +335,7 @@ function retryStorage(reconnect: boolean): Promise<void> {
             await Promise.allSettled([...writes]); await app.flush();
             if (writes.size || scheduled.size || encodingFailures.size || app.getStatus().state === "error" || app.getStatus().pending) throw new Error("仍有未确认编辑，请勿关闭或刷新。");
             failed.clear(); reconnectError = null;
-        })();
+        });
         retryFlight.then(() => { retryFlight = null; reconnecting = false; statusChanged(); }, () => { retryFlight = null; reconnecting = false; statusChanged(); });
         statusChanged();
     }

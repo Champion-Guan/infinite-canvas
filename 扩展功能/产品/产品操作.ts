@@ -234,7 +234,7 @@ export function useProductNavigation() {
         try {
           try { await commitCurrent({ deferSQLiteFlush: true }); }
           catch (error) { throw new Error(`已切换产品，但原画布保存尚未确认，内容仍保留，请切回原产品后重试。${error instanceof Error ? error.message : String(error)}`); }
-          await flushSQLiteStorage();
+          await flushSQLiteStorage({ background: true });
           if (activeId) saves.acknowledge(activeId);
         } finally { switched(); }
       }),

@@ -44,8 +44,9 @@ export function createValueCodec({ client, secretPort, readBlobUrl, createObject
     }
     return loadedMedia.get(id);
   }
-  async function encode(value, { credential = false } = {}) {
+  async function encode(value, { credential = false, beforeChunk } = {}) {
     const started = performance.now(), stats = { uploaded: 0, reused: 0, blobReads: 0, secrets: 0 };
+    let visited = 0, sliceStarted = started;
     const visiting = new Set(), mediaIds = new Set(), mediaPartSizes = new Map();
     const pendingMedia = [], pendingDescriptors = [], descriptorsByBlob = new Map(), pendingStableMediaKeys = [], pendingBlobUrls = [];
     function queueMedia(blob) {
@@ -74,12 +75,16 @@ export function createValueCodec({ client, secretPort, readBlobUrl, createObject
       let offset = 0;
       for (const group of mediaGroups()) {
         try {
+          await beforeChunk?.();
           let records;
           if (group.length > 1 && typeof client.writeMediaBatch === 'function') {
             records = await client.writeMediaBatch(group.map(({ blob }) => ({ blob, mime: blob.type || 'application/octet-stream' })));
           } else {
             records = [];
-            for (const { blob } of group) records.push(await client.writeMedia(blob.type ? blob : new Blob([blob], { type: 'application/octet-stream' })));
+            for (const { blob } of group) {
+              await beforeChunk?.();
+              records.push(await client.writeMedia(blob.type ? blob : new Blob([blob], { type: 'application/octet-stream' })));
+            }
           }
           requireValue(Array.isArray(records) && records.length === group.length, 'invalid_ack', '媒体批次落盘确认不完整。');
           records.forEach((saved, index) => {
@@ -95,6 +100,11 @@ export function createValueCodec({ client, secretPort, readBlobUrl, createObject
       }
     }
     async function visit(item, depth = 0, key = '', parent) {
+      if (beforeChunk && (++visited & 127) === 0 && performance.now() - sliceStarted >= 6) {
+        await (globalThis.scheduler?.yield?.() ?? new Promise(resolve => setTimeout(resolve, 0)));
+        await beforeChunk();
+        sliceStarted = performance.now();
+      }
       requireValue(depth <= MAX_APPLICATION_VALUE_DEPTH, 'value_too_deep', '应用数据层级超过当前安全限制。');
       if (credentialKey.test(key) && item !== null && item !== undefined && item !== '') {
         requireValue(typeof item === 'string' && secretPort?.store && secretPort?.inspect, 'secret_port_required', '凭据保管尚未接入；未将密钥明文写入SQLite。');
