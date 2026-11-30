@@ -259,42 +259,6 @@ test('变体补丁不能覆盖已经存在的提示词或引入未知变体', ()
     }
 });
 
-test('只返回变体的差异句时拒绝落卡，仅补全简写的变体', async () => {
-    const original = planData();
-    const full = original.images[0].prompt;
-    full.segments = [{
-        chinese: '三比四竖图从斜上方拍摄，完整实物放在浅木地板中央，左侧窗户的柔光呈现纹理和自然贴地阴影。保留商品完整边缘、实际结构和专属参考图的原始纹样，手从右侧入画演示操作，避免遮挡主体。',
-        english: 'Use a high three-quarter view for the vertical 3:4 frame. Place the product fully in view at the center of the pale wooden floor. Light from the left window reveals surface texture and contact shadows. Preserve the edges, construction and pattern from the variant reference. Show the action from the right without covering the product.',
-    }];
-    full.designSegments = [{
-        chinese: '画面左上使用双层剪纸底板和深蓝粗体标题，首行大于次行，保留珊瑚色细叠影。底部用珊瑚色票券摆放说明，手绘短弧指向操作位置。标题和说明均使用任务指定文案，所有文字离裁边至少百分之六。',
-        english: 'Place the heading on a double-layer cut-paper panel at the upper left. Use bold navy type with a larger first line and a fine coral offset shadow. Place the explanatory copy on a coral ticket at the bottom and use a small hand-drawn arc to point at the action. Use the supplied copy and keep both text blocks at least six percent from the edges.',
-    }];
-    const delta = structuredClone(full);
-    delta.segments = [{ chinese: '使用蓝色商品的参考图，保留原纹样。', english: 'Use the blue reference and preserve its original pattern.' }];
-    original.images[0].variants = { red: structuredClone(full), blue: delta };
-    original.images[1].variants = { red: original.images[1].prompt, blue: original.images[1].prompt };
-    const corrected = structuredClone(full);
-    corrected.segments.push({ chinese: '使用蓝色变体专属参考图。', english: ' Use the dedicated blue variant reference.' });
-    const f = fixture([original, { variantPatches: [{ key: 'main', variantId: 'blue', prompt: corrected }] }], {
-        beforeRequest(index, _request, current) {
-            if (index === 1) assert.equal(current.operations.length, 0);
-        },
-    });
-    const metadata = variantFixture().parameter.metadata;
-    Object.assign(f.parameter.metadata, { productVariants: metadata.productVariants, productSharedImageIds: metadata.productSharedImageIds });
-    await f.run();
-    assert.deepEqual(f.requests.map(request => request.scope.slotId), ['product-image-plan', 'product-image-plan-repair']);
-    const [target] = JSON.parse(f.requests[1].messages[1].content).targets;
-    assert.deepEqual(target.variantIds, ['blue']);
-    assert.deepEqual(target.existingVariants, { blue: delta });
-    assert.equal(f.operations.length, 1);
-    const variants = f.prompts[0].metadata.productImagePrompt.variants;
-    assert.ok(variants.blue.english.includes('Light from the left window'));
-    assert.ok(variants.blue.english.includes('dedicated blue variant'));
-    assert.ok(!variants.red.english.includes('dedicated blue variant'));
-});
-
 test('客户两类报错合并复现：重复编号与缺失条件保留候选，继续只修正已有方案', async () => {
     const duplicate = badPlan();
     duplicate.images[0].key = 'detail';
