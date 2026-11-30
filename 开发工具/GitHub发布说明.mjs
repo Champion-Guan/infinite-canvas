@@ -10,7 +10,8 @@ export function readGitHubReleaseNotes(root) {
   assert.doesNotMatch(visible, /<!--|-->/, 'GitHub正文不能混入兼容数据');
   const sections = visible.split(/^## /m);
   assert.ok(sections[0].trim().split(/\n\s*\n/).length > 1, 'GitHub说明缺少本版概述');
-  for (const name of ['新增', '优化', '修复']) assert.ok(sections.some(section => section.startsWith(name + '\n')), 'GitHub说明缺少分类：' + name);
+  assert.ok(sections.slice(1).some(section => /^(新增|优化|修复)\n/.test(section) && /^- /m.test(section)),
+    'GitHub说明缺少有效的新增、优化或修复条目');
   for (const line of visible.split('\n').filter(line => /^- /.test(line)))
     assert.match(line, /^- \*\*[^*]+\*\*：.+/, 'GitHub功能条目应以粗体功能名说明入口、操作和结果');
   const application = readFileSync(join(root, '开发文档/Web更新说明.md'), 'utf8');

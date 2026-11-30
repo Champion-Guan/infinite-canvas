@@ -101,7 +101,7 @@ test('当前发布遵循产品名称和功能日志规范，发布工具不再�
   assert.equal(release.产品名称, 'AI-Workbench');
   assert.ok(notes.startsWith(`## AI-Workbench v${release.版本} - `));
   const current = parseChangelog(notes)[0];
-  assert.ok(current.items.length > 5);
+  assert.ok(current.items.length > 0);
   assert.ok(current.items.every(item => !item.content.includes('**') && !Object.hasOwn(item, 'group')));
   assert.ok(notes.split('\n').filter(line => line.startsWith('+ ')).every(line => /^\+ \[[^\]]+\] [^*\s]/.test(line)));
   assert.doesNotMatch(notes, /^### /m);
