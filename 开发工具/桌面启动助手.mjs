@@ -3,9 +3,9 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { 执行有界构建命令 } from './有界构建进程.mjs';
+import { 桌面启动助手名称 } from '../扩展功能/客户安装/桌面启动反馈.mjs';
 
 const source = fileURLToPath(new URL('./桌面启动窗口.swift', import.meta.url));
-const bundleName = 'AI-Workbench启动提示.app';
 
 function requireRealDirectory(path) {
   try {
@@ -52,7 +52,7 @@ function bundleInfo() {
 
 export async function 确保桌面启动助手(runtime, logo, { run = 执行有界构建命令 } = {}) {
   requireRealDirectory(runtime);
-  const bundle = join(runtime, bundleName);
+  const bundle = join(runtime, 桌面启动助手名称);
   const contents = join(bundle, 'Contents');
   const macos = join(contents, 'MacOS');
   const resources = join(contents, 'Resources');
@@ -75,7 +75,7 @@ export async function 确保桌面启动助手(runtime, logo, { run = 执行有�
   const stageRoot = join(runtime, '启动助手构建-' + process.pid);
   try {
     requireRealDirectory(stageRoot);
-    const stagedBundle = join(stageRoot, bundleName);
+    const stagedBundle = join(stageRoot, 桌面启动助手名称);
     const stagedContents = join(stagedBundle, 'Contents');
     const stagedMacOS = join(stagedContents, 'MacOS');
     const stagedResources = join(stagedContents, 'Resources');

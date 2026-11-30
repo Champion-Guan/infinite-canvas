@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
-import { 创建桌面启动反馈 } from './桌面启动反馈.mjs';
+import { 创建桌面启动反馈, 带桌面反馈启动 } from '../扩展功能/客户安装/桌面启动反馈.mjs';
 import { 打开或复用工作台标签 } from './打开或复用工作台标签.mjs';
 import { 读取开发进程身份 } from './开发进程身份.mjs';
 import { 创建桌面入口, 启动并打开工作台 } from './一键启动工作台.mjs';
@@ -108,6 +108,37 @@ test('原生反馈进程失败仍可清理，不阻断工作台服务', async t 
   });
   await feedback.close();
   assert.match(readFileSync(log, 'utf8'), /fixture/);
+});
+test('安装版桌面入口在等待时显示反馈、就绪时直接打开、失败时保留错误提示', async () => {
+  const address = 'http://localhost:3000';
+  const events = [];
+  const options = {
+    readReady: async () => null,
+    async start(progress) {
+      progress('starting');
+      progress('waiting');
+      return { address };
+    },
+    async open(url) { assert.equal(url, address); events.push('open'); },
+    async createFeedback() {
+      events.push('show');
+      return {
+        update: phase => events.push(phase),
+        waitUntilClosed: async () => events.push('dismiss'),
+        close: async () => events.push('close'),
+      };
+    },
+    log: { write: () => events.push('log') },
+  };
+  assert.deepEqual(await 带桌面反馈启动(options), { address, opened: true });
+  assert.deepEqual(events.splice(0), ['show', 'starting', 'waiting', 'opening', 'open', 'close']);
+
+  await 带桌面反馈启动({ ...options, readReady: async () => ({ address }) });
+  assert.deepEqual(events.splice(0), ['open']);
+
+  const failure = Object.assign(Error('启动超时'), { code: 'web_start_timeout' });
+  await assert.rejects(带桌面反馈启动({ ...options, start: async () => { throw failure; } }), failure);
+  assert.deepEqual(events, ['show', 'log', 'error', 'dismiss', 'close']);
 });
 test('已有进程仍在启动时只等待，不另起服务；超时和非法地址不打开浏览器', async () => {
   let reads = 0;

@@ -2,8 +2,9 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync, renameSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { 创建有界运行日志 } from '../扩展功能/本机服务/有界运行日志.mjs';
-import { 确保桌面启动助手 } from './桌面启动助手.mjs';
+import { 创建有界运行日志 } from '../本机服务/有界运行日志.mjs';
+
+export const 桌面启动助手名称 = 'AI-Workbench启动提示.app';
 
 async function waitForFile(path, { timeoutMs, childState }) {
   const deadline = Date.now() + timeoutMs;
@@ -20,7 +21,7 @@ export async function 创建桌面启动反馈({
   logo,
   log,
   launch = spawn,
-  ensureAssistant = 确保桌面启动助手,
+  ensureAssistant,
   visibleTimeoutMs = 5000,
   closeTimeoutMs = 5000,
 } = {}) {
@@ -72,17 +73,6 @@ export async function 创建桌面启动反馈({
         recordFailure('LaunchServices未启动助手：' + childState.output);
       }
     });
-    child.once('error', error => {
-      childState.failed = true;
-      childState.output = error.message;
-    });
-    child.once('exit', (code, signal) => {
-      if (code !== 0 || signal) {
-        childState.failed = true;
-        childState.output ||= `${signal || code}`;
-      }
-    });
-
     if (!await waitForFile(shown, { timeoutMs: visibleTimeoutMs, childState })) {
       recordFailure('原生助手未确认窗口已显示' + (childState.output ? ': ' + childState.output : ''));
       closed = true;
@@ -111,5 +101,28 @@ export async function 创建桌面启动反馈({
     child?.kill();
     if (directory) rmSync(directory, { recursive: true, force: true });
     return noop();
+  }
+}
+
+export async function 带桌面反馈启动({ readReady, start, open, createFeedback, log }) {
+  let feedback;
+  try {
+    let result = await readReady();
+    if (!result) {
+      feedback = await createFeedback();
+      result = await start((phase, message) => feedback.update(phase, message));
+    }
+    feedback?.update('opening', '正在打开工作区');
+    await open(result.address);
+    return { ...result, opened: true };
+  } catch (error) {
+    const code = error.code || 'web_operation_failed';
+    log.write(new Date().toISOString() + ' 桌面启动未完成：' + code + '\n');
+    feedback ??= await createFeedback();
+    feedback.update('error', `工作台启动未完成（${code}）。可查看启动日志后重试。`);
+    await feedback.waitUntilClosed();
+    throw error;
+  } finally {
+    await feedback?.close();
   }
 }

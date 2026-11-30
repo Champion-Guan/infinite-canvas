@@ -9,6 +9,7 @@ import { inventoryWebFiles, verifyWebUpgradeCompatibility } from '../扩展功�
 import { WEB_APP, WEB_REPOSITORY, WEB_ORIGIN, packageName, sha256 } from '../扩展功能/客户安装/Web发布协议.mjs';
 import { webSourceSnapshot, assertWebReleaseSource } from './Web发布源码核对.mjs';
 import { 执行有界构建命令 } from './有界构建进程.mjs';
+import { 确保桌面启动助手 } from './桌面启动助手.mjs';
 import { 占用Web构建目录 } from './Web构建占用保护.mjs';
 import { 清理Web构建缓存, 清理Web构建临时依赖, 清理Web失败构建 } from './清理Web构建缓存.mjs';
 
@@ -100,8 +101,12 @@ export async function buildWebPackage({ root = sourceRoot, runtimeDirectory, ups
   mkdirSync(dirname(helper), { mode: 0o700 });
   await 执行有界构建命令('/usr/bin/swiftc', ['-warnings-as-errors', '-O', '-module-cache-path', join(output, 'Swift缓存'), '-o', helper, swift], { budgetDirectory: outputParent, timeout: 300000 });
   chmodSync(helper, 0o700);
+  await 确保桌面启动助手(dirname(helper), join(stage, '扩展功能/客户安装/工作台图标.icns'), {
+    run: (command, args, options) => 执行有界构建命令(command, ['-module-cache-path', join(output, 'Swift缓存'), ...args],
+      { timeout: options.timeout, budgetDirectory: outputParent }),
+  });
   // 链接自检只加载服务模块，不打开端口、数据库或Keychain。
-  execFileSync(join(stage, 'runtime/node'), ['--input-type=module', '-e', "await Promise.all([import('./扩展功能/本机服务/日常工作台.mjs'), import('./扩展功能/客户安装/Web安装管理器.mjs')]); try { await import('./扩展功能/客户安装/Web客户服务.mjs'); throw Error('服务绕过管理器运行'); } catch(e) { if(e.message !== 'Web客户服务必须由独立管理器启动。') throw e; }"], { cwd: stage, stdio: 'pipe', timeout: 30000 });
+  execFileSync(join(stage, 'runtime/node'), ['--input-type=module', '-e', "await Promise.all([import('./扩展功能/本机服务/日常工作台.mjs'), import('./扩展功能/客户安装/Web安装管理器.mjs'), import('./扩展功能/客户安装/Web客户命令.mjs')]); try { await import('./扩展功能/客户安装/Web客户服务.mjs'); throw Error('服务绕过管理器运行'); } catch(e) { if(e.message !== 'Web客户服务必须由独立管理器启动。') throw e; }"], { cwd: stage, stdio: 'pipe', timeout: 30000 });
   try { execFileSync(helper, [], { input: '{}', stdio: ['pipe', 'pipe', 'pipe'], timeout: 10000 }); assert.fail('助手未拒绝非法输入'); }
   catch (error) { assert.equal(error.status, 1, '助手必须在访问Keychain前拒绝非法输入'); }
 

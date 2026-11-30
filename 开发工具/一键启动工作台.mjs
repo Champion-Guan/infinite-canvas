@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isWorkbenchOrigin } from '../扩展功能/本机服务/工作台端口.mjs';
 import { 创建有界运行日志 } from '../扩展功能/本机服务/有界运行日志.mjs';
-import { 创建桌面启动反馈 } from './桌面启动反馈.mjs';
+import { 创建桌面启动反馈 } from '../扩展功能/客户安装/桌面启动反馈.mjs';
+import { 确保桌面启动助手 } from './桌面启动助手.mjs';
 import { 打开或复用工作台标签 } from './打开或复用工作台标签.mjs';
 
 const run = promisify(execFile);
@@ -107,6 +108,7 @@ if (resolve(process.argv[1] || '') === fileURLToPath(import.meta.url)) {
   const log = 创建有界运行日志(join(projectRoot, '.运行/开发版3100/一键启动.log'), { maxBytes: 128 * 1024, files: 2 });
   let feedback;
   const createFeedback = async () => feedback ||= await 创建桌面启动反馈({
+      ensureAssistant: 确保桌面启动助手,
       runtime: join(projectRoot, '.运行/开发版3100'),
       logo: join(projectRoot, '生图工作台.app/Contents/Resources/工作台图标.icns'),
       log: join(projectRoot, '.运行/开发版3100/一键启动.log'),

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { readFile, writeFile, chmod } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { webInstallPaths, readState, versionPath, installWebDirectory } from './Web安装目录.mjs';
 import { runWebSupervisor, ownedProcess } from './Web安装管理器.mjs';
 import { verifySignedWebDirectory } from './Web安装包核验.mjs';
@@ -12,8 +13,52 @@ import { acceptsWebRelease } from '../软件更新/更新发布渠道.mjs';
 import { ensureDesktopEntry, openWorkbenchAddress } from './客户桌面入口.mjs';
 import { recoverWaitingUpgrade } from './升级等待恢复.mjs';
 import { repairInstalledDesktopEntry } from './修复桌面入口.mjs';
+import { 创建桌面启动反馈, 带桌面反馈启动, 桌面启动助手名称 } from './桌面启动反馈.mjs';
+import { 创建有界运行日志 } from '../本机服务/有界运行日志.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url)), paths = webInstallPaths();
+const ignoreProgress = () => {};
+
+async function startWorkbench(onProgress = ignoreProgress) {
+  const state = await readState(paths.state), running = await readState(paths.lock);
+  if (!state?.current) fail('web_install_required');
+  await ensureDesktopEntry(paths);
+  if (running) {
+    if (!ownedProcess(running)) fail('update_recovery_required');
+  } else {
+    onProgress('starting', '正在启动工作台');
+    const packageRoot = versionPath(paths, state.current);
+    await verifySignedWebDirectory(packageRoot, { releaseVersion: state.current.version });
+    const child = spawn(join(packageRoot, 'runtime/node'), [join(packageRoot, '扩展功能/客户安装/Web客户命令.mjs'), 'supervisor'], {
+      cwd: packageRoot, detached: true, stdio: 'ignore', env: { PATH: '/usr/bin:/bin', LANG: 'en_US.UTF-8' } });
+    child.unref();
+  }
+  onProgress('waiting', '正在准备工作区');
+  return waitWebAddress(paths, ownedProcess);
+}
+
+async function startDesktopWorkbench() {
+  const log = join(paths.root, '桌面启动.log');
+  return 带桌面反馈启动({
+    async readReady() {
+      const state = await readState(paths.state), running = await readState(paths.lock);
+      const address = await readWebAddress(paths, running, state, ownedProcess);
+      if (!address) return null;
+      await ensureDesktopEntry(paths);
+      return { running: true, address, version: state.current.version };
+    },
+    start: startWorkbench,
+    open: openWorkbenchAddress,
+    createFeedback: () => 创建桌面启动反馈({
+      runtime: tmpdir(),
+      log,
+      logo: join(root, '扩展功能/客户安装/工作台图标.icns'),
+      ensureAssistant: () => join(root, '系统助手', 桌面启动助手名称),
+    }),
+    log: 创建有界运行日志(log),
+  });
+}
+
 async function bootstrapProof() {
   const m = JSON.parse(await readFile(join(root, '工作台发布.json')));
   if (m.repository !== WEB_REPOSITORY || !/^[0-9A-Za-z.+-]+$/.test(m.version)) fail('web_package_invalid');
@@ -67,27 +112,11 @@ export async function customerCommand(operation) {
     console.log('升级已完成并通过健康检查，正在打开工作台。');
     return result;
   }
+  if (operation === 'start') return startWorkbench();
+  if (operation === 'desktop-start') return startDesktopWorkbench();
   const state = await readState(paths.state), running = await readState(paths.lock);
   if (operation === 'status') return { installed: Boolean(state), running: Boolean(ownedProcess(running)), version: state?.current?.version, phase: state?.phase,
     address: await readWebAddress(paths, running, state, ownedProcess) };
-  if (operation === 'start' || operation === 'desktop-start') {
-    if (!state?.current) fail('web_install_required');
-    await ensureDesktopEntry(paths);
-    let result;
-    if (running) {
-      if (!ownedProcess(running)) fail('update_recovery_required');
-      result = await waitWebAddress(paths, ownedProcess);
-    } else {
-      const packageRoot = versionPath(paths, state.current);
-      await verifySignedWebDirectory(packageRoot, { releaseVersion: state.current.version });
-      const child = spawn(join(packageRoot, 'runtime/node'), [join(packageRoot, '扩展功能/客户安装/Web客户命令.mjs'), 'supervisor'], {
-        cwd: packageRoot, detached: true, stdio: 'ignore', env: { PATH: '/usr/bin:/bin', LANG: 'en_US.UTF-8' } });
-      child.unref();
-      result = await waitWebAddress(paths, ownedProcess);
-    }
-    if (operation === 'desktop-start') { await openWorkbenchAddress(result.address); return { ...result, opened: true }; }
-    return result;
-  }
   if (operation === 'stop') {
     if (!ownedProcess(running)) fail('web_process_unowned');
     process.kill(running.pid, 'SIGTERM'); return { stopping: true };
