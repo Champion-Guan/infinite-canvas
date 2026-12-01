@@ -822,6 +822,110 @@ test('同步翻译分段协议保留原中文及对应偏移，中文被模型�
     assert.deepEqual(restored.state.projects[0].nodes.find(item => item.id === node.id).metadata.productImagePrompt.variants.red.alignment, pair.alignment);
 });
 
+test('重试先收尾旧版未确认的不合格译文，再对当前变体发起一次新翻译', async () => {
+    const { fixture, rules } = planned();
+    const node = fixture.nodes.find(node => rules.promptDocument(node));
+    const original = rules.promptDocument(node).variants.red;
+    const chinese = '保留毯面原有花纹。';
+    original.chinese = chinese;
+    const slotId = 'product-prompt-translation:red', taskId = 'legacy-translation';
+    node.metadata.gatewayGenerationTasks = [{ slotId, taskId }];
+    const receipts = [], calls = [];
+    const ctx = { node, getNode: () => node, updateMetadata: patch => { node.metadata = { ...node.metadata, ...patch }; } };
+    const loader = modules({
+        '@/stores/use-config-store': { useConfigStore: { getState: () => ({ config: {}, isAiConfigReady: () => true }) } },
+        '@/lib/canvas/canvas-generation-helpers': { buildGenerationConfig: () => ({ model: 'text' }) },
+        '../产品/产品操作': { saveProductCanvas: async () => {
+            receipts.push(node.metadata.gatewayGenerationReceipts?.map(receipt => receipt.taskId) || []);
+            return { persisted: true };
+        } },
+        '../画布生成/原画布文本调用': {
+            queryCanvasTextTask: async (_scope, task) => {
+                assert.equal(task.taskId, taskId);
+                return { state: 'succeeded', applied: false };
+            },
+            requestCanvasText: async options => {
+                assert.equal(options.scope.slotId, slotId);
+                calls.push(options.recoverOnly);
+                if (options.recoverOnly) {
+                    assert.equal(options.retry, false);
+                    await options.applyAndSave(JSON.stringify({ segments: [{ chinese: '模型修改了原中文。', english: original.english }] }), { taskId });
+                    assert.ok(receipts.at(-1).includes(taskId));
+                    assert.deepEqual(rules.promptDocument(node).variants.red, original);
+                    return;
+                }
+                assert.ok(receipts.at(-1).includes(taskId));
+                await options.recordTask({ slotId, taskId: 'fresh-translation' });
+                await options.applyAndSave(JSON.stringify({ segments: [{ chinese, english: 'Preserve the original blanket pattern.' }] }), { taskId: 'fresh-translation' });
+            },
+        },
+    });
+    const { translateProductPrompt } = loader.load('Excel画布/商品策划请求.ts');
+    await translateProductPrompt(ctx, 'product', 'red', new AbortController().signal, true);
+    assert.deepEqual(calls, [true, false]);
+    const updated = rules.promptDocument(node).variants.red;
+    assert.equal(updated.chinese, chinese);
+    assert.equal(updated.translatedChinese, chinese);
+    assert.equal(updated.english, 'Preserve the original blanket pattern.');
+});
+
+test('已生成译文的确认响应丢失时，重试只保存和确认，不重新提交', async () => {
+    const { fixture, rules } = planned();
+    const node = fixture.nodes.find(node => rules.promptDocument(node));
+    const taskId = 'saved-translation';
+    node.metadata.gatewayGenerationTasks = [{ slotId: 'product-prompt-translation:red', taskId }];
+    node.metadata.gatewayGenerationReceipts = [{ taskId }];
+    let applied = false;
+    const calls = [];
+    const loader = modules({
+        '@/stores/use-config-store': { useConfigStore: { getState: () => ({ config: {}, isAiConfigReady: () => true }) } },
+        '@/lib/canvas/canvas-generation-helpers': { buildGenerationConfig: () => ({ model: 'text' }) },
+        '../产品/产品操作': { saveProductCanvas: async () => { calls.push('save'); return { persisted: true }; } },
+        '../画布生成/原画布文本调用': {
+            queryCanvasTextTask: async () => ({ state: 'succeeded', applied }),
+            confirmSavedCanvasText: async (_scope, receipt) => { calls.push(receipt.taskId); },
+            requestCanvasText: () => assert.fail('不能重新提交已生成的译文'),
+        },
+    });
+    const { translateProductPrompt } = loader.load('Excel画布/商品策划请求.ts');
+    const ctx = { node, getNode: () => node };
+    const signal = new AbortController().signal;
+    await translateProductPrompt(ctx, 'product', 'red', signal, true);
+    applied = true;
+    await translateProductPrompt(ctx, 'product', 'red', signal, true);
+    assert.deepEqual(calls, ['save', taskId, 'save']);
+});
+
+test('同卡两个变体使用独立文本槽位，乱序返回时保留各自译文和回执', async () => {
+    const { fixture, rules } = planned();
+    const node = fixture.nodes.find(node => rules.promptDocument(node));
+    const requests = new Map();
+    const loader = modules({
+        '@/stores/use-config-store': { useConfigStore: { getState: () => ({ config: {}, isAiConfigReady: () => true }) } },
+        '@/lib/canvas/canvas-generation-helpers': { buildGenerationConfig: () => ({ model: 'text' }) },
+        '../产品/产品操作': { saveProductCanvas: async () => ({ persisted: true }) },
+        '../画布生成/原画布文本调用': { requestCanvasText: async options => {
+            const { slotId } = options.scope;
+            const taskId = `task-${requests.size}`;
+            const pending = Promise.withResolvers();
+            requests.set(slotId, pending.resolve);
+            await options.recordTask({ slotId, taskId });
+            return options.applyAndSave(await pending.promise, { taskId });
+        } },
+    });
+    const ctx = { node, getNode: () => node, updateMetadata: patch => { node.metadata = { ...node.metadata, ...patch }; } };
+    const service = loader.load('Excel画布/商品策划请求.ts');
+    const jobs = ['red', 'blue'].map(id => service.translateProductPrompt(ctx, 'product', id, new AbortController().signal));
+    assert.deepEqual([...requests.keys()], ['product-prompt-translation:red', 'product-prompt-translation:blue']);
+    for (const [id, index] of [['blue', 1], ['red', 0]]) {
+        requests.get(`product-prompt-translation:${id}`)(`${pair(id).english} Use a clean background.`);
+        await jobs[index];
+    }
+    const translated = rules.promptDocument(node).variants;
+    for (const id of ['red', 'blue']) assert.equal(translated[id].english, `${pair(id).english} Use a clean background.`);
+    assert.deepEqual(node.metadata.gatewayGenerationReceipts.map(receipt => receipt.taskId), ['task-1', 'task-0']);
+});
+
 test('翻译错误保留可操作说明，旧资源地址、长响应和HTML不直接展示', () => {
     const { productPromptTranslationError } = modules().load('Excel画布/商品提示词规则.ts');
     const resourceError = 'Failed to fetch dynamically imported module: http://localhost:3000/assets/' + '%E5%95%86'.repeat(80) + '.js';
@@ -844,14 +948,21 @@ test('旧翻译错误可重试，失败仅更新错误说明，保留中英文�
     const chinese = originalPair.chinese, english = originalPair.english;
     const resourceError = 'Failed to fetch dynamically imported module: http://localhost:3000/assets/' + '%E5%95%86'.repeat(80) + '.js';
     originalPair.translationError = resourceError;
-    const effects = [];
-    let calls = 0;
+    const effects = [], refs = [];
+    let calls = 0, refIndex = 0;
     const loader = modules({
-        react: { useEffect: callback => effects.push(callback), useMemo: callback => callback(), useRef: value => ({ current: value }), useState: value => [typeof value === 'function' ? value() : value, () => {}] },
+        react: { useEffect: callback => effects.push(callback), useMemo: callback => callback(),
+            useRef: current => { const index = refIndex++; return refs[index] ??= { current }; },
+            useState: value => [typeof value === 'function' ? value() : value, () => {}] },
         'react/jsx-runtime': { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) },
         'lucide-react': { Languages: 'Languages', RotateCcw: 'RotateCcw' },
         './Excel画布上下文': { useExcelProductId: () => 'product' },
-        './商品策划请求': { translateProductPrompt: async () => { calls++; throw new Error(resourceError); } },
+        './商品策划请求': { translateProductPrompt: async (_ctx, _productId, id, _signal, retry) => {
+            calls++;
+            assert.equal(id, 'red');
+            assert.equal(retry, true);
+            throw new Error(resourceError);
+        } },
         './提示词变体选择': { usePromptVariantSelectionQueue: () => () => {} },
         './商品待确认编辑': { ProductConfirmationDialog: 'ProductConfirmationDialog' },
         './图片引用标签': { ImageReferenceToken: 'ImageReferenceToken', ImageReferenceText: 'ImageReferenceText' },
@@ -871,15 +982,16 @@ test('旧翻译错误可重试，失败仅更新错误说明，保留中英文�
         visit(tree); return result;
     };
     const tree = component.ProductPromptContent({ ctx });
-    effects.shift()();
+    effects.splice(0).forEach(effect => effect());
     assert.ok(elements(tree).some(element => element.props.role === 'alert' && element.props.children === '提示词已失效'));
     const alert = elements(tree).find(element => element.type === 'span' && element.props.role === 'alert');
     assert.equal(alert.props.children, '翻译功能暂不可用，请刷新页面后重试。');
     const retry = elements(tree).find(element => element.props['aria-label'] === '重试翻译');
     retry.props.onClick();
     assert.equal(rules.promptDocument(node).variants.red.translationError, undefined);
+    refIndex = 0;
     component.ProductPromptContent({ ctx });
-    const cleanup = effects.shift()();
+    const [cleanup] = effects.splice(0).map(effect => effect());
     t.mock.timers.tick(650);
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(calls, 1);
@@ -889,4 +1001,64 @@ test('旧翻译错误可重试，失败仅更新错误说明，保留中英文�
     assert.deepEqual([node.width, node.height, node.position], [original.width, original.height, original.position]);
     assert.equal(rules.isPromptReady(rules.promptDocument(node).variants.red), false);
     cleanup();
+});
+
+test('同卡变体并发翻译，重渲染不重复提交，改稿与失败各自隔离', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { fixture, rules } = planned();
+    const node = fixture.nodes.find(node => rules.promptDocument(node));
+    const replace = (id, patch) => {
+        const doc = rules.promptDocument(node);
+        node.metadata = { ...node.metadata, productImagePrompt: {
+            ...doc, variants: { ...doc.variants, [id]: { ...doc.variants[id], ...patch } },
+        } };
+    };
+    replace('red', { chinese: '新版红款' });
+    replace('blue', { chinese: '新版蓝款' });
+    const refs = [], effects = [], started = [];
+    let cursor = 0;
+    const loader = modules({
+        react: { useEffect: fn => effects.push(fn),
+            useRef: current => { const index = cursor++; return refs[index] ??= { current }; } },
+        'react/jsx-runtime': {},
+        'lucide-react': {},
+        './Excel画布上下文': {},
+        './商品策划请求': { translateProductPrompt: (_ctx, _productId, id, signal) =>
+            new Promise((resolve, reject) => started.push({ id, signal, resolve, reject })) },
+        './提示词变体选择': {}, './商品待确认编辑': {}, './图片引用标签': {},
+        './商品变体生成按钮': {}, '../提示词/双语联动文本框': {}, '../主题/页签内容过渡': {},
+    });
+    const ctx = { node, getNode: () => node, updateMetadata: patch => { node.metadata = { ...node.metadata, ...patch }; } };
+    const { useProductPromptTranslations } = loader.load('Excel画布/商品提示词卡片.tsx');
+    const render = () => {
+        cursor = 0;
+        useProductPromptTranslations(ctx, 'product', rules.promptDocument(node));
+        const [scope, reconcile] = effects.splice(0);
+        reconcile();
+        return scope;
+    };
+    const cleanup = render()();
+    t.mock.timers.tick(650);
+    assert.deepEqual(started.map(job => job.id), ['red', 'blue']);
+    assert.ok(started.every(job => !job.signal.aborted));
+    render();
+    t.mock.timers.tick(650);
+    assert.equal(started.length, 2);
+    replace('red', { chinese: '最终红款' });
+    render();
+    assert.equal(started[0].signal.aborted, true);
+    assert.equal(started[1].signal.aborted, false);
+    started[0].reject(Error('旧红款错误'));
+    started[1].reject(Error('网络连接失败，请稍后重试。'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(rules.promptDocument(node).variants.red.translationError, undefined);
+    assert.match(rules.promptDocument(node).variants.blue.translationError, /网络/);
+    t.mock.timers.tick(650);
+    assert.deepEqual(started.map(job => job.id), ['red', 'blue', 'red']);
+    replace('red', { translatedChinese: '最终红款', english: 'The final red product.' });
+    render();
+    assert.equal(started[2].signal.aborted, false, '译文显示后仍等待持久保存回执');
+    cleanup();
+    assert.equal(started[2].signal.aborted, true);
+    started[2].resolve();
 });

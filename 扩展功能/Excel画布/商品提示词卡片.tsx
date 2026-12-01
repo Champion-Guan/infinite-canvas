@@ -20,13 +20,87 @@ import { ProductVariantGenerateButton } from "./商品变体生成按钮";
 import { PromptVariantSelectAll, PromptVariantTabs, usePromptVariantSelectionQueue } from "./提示词变体选择";
 import { variantContentSnapshot } from "./变体正文快照";
 
+const needsTranslation = (pair?: BilingualPrompt) => Boolean(pair?.chinese.trim()
+    && pair.chinese !== pair.translatedChinese && !pair.translationError);
+type TranslationJobs = Map<string | undefined, {
+    chinese: string; controller: AbortController; timer: ReturnType<typeof setTimeout>;
+}>;
+
+function cancelTranslation(jobs: TranslationJobs, id?: string) {
+    const job = jobs.get(id);
+    if (!job) return;
+    jobs.delete(id);
+    clearTimeout(job.timer);
+    job.controller.abort();
+}
+
+export function useProductPromptTranslations(ctx: CanvasNodeContext, productId: string, doc: ReturnType<typeof promptDocument>) {
+    const latest = useRef(ctx); latest.current = ctx;
+    const jobs = useRef<TranslationJobs>(new Map());
+    const retries = useRef(new Map<string | undefined, string>());
+    useEffect(() => {
+        const active = jobs.current;
+        const requested = retries.current;
+        return () => { for (const id of active.keys()) cancelTranslation(active, id); requested.clear(); };
+    }, [ctx.node.id, productId]);
+    useEffect(() => {
+        const variants = Object.keys(doc?.variants || {});
+        const ids: Array<string | undefined> = doc?.variantId ? [doc.variantId] : variants.length ? variants : [undefined];
+        const pending = new Map<string | undefined, string>();
+        for (const id of ids) {
+            const pair = doc && promptPair(doc, id);
+            if (pair && (needsTranslation(pair) || pair.chinese.trim() && !pair.translationError && retries.current.get(id) === pair.chinese))
+                pending.set(id, pair.chinese);
+        }
+        const activeIds = new Set(ids);
+        for (const [id, job] of jobs.current) {
+            const pair = doc && activeIds.has(id) ? promptPair(doc, id) : undefined;
+            // The result may already be visible while its save receipt is still in flight.
+            if (pair?.chinese !== job.chinese || pair.translationError) cancelTranslation(jobs.current, id);
+        }
+        for (const [id, chinese] of pending) {
+            if (jobs.current.has(id)) continue;
+            const controller = new AbortController();
+            const timer = setTimeout(async () => {
+                const read = () => {
+                    const current = latest.current, document = promptDocument(current.getNode(current.node.id));
+                    const pair = document && promptPair(document, id);
+                    return { current, document, pair };
+                };
+                try {
+                    const { current, pair } = read();
+                    const retry = retries.current.get(id) === chinese;
+                    if (retry) retries.current.delete(id);
+                    if (!controller.signal.aborted && pair?.chinese === chinese && !pair.translationError && (retry || needsTranslation(pair)))
+                        await translateProductPrompt(current, productId, id, controller.signal, retry);
+                } catch (error) {
+                    if (controller.signal.aborted) return;
+                    const { current, document, pair } = read();
+                    if (document && pair?.chinese === chinese && !pair.translationError) {
+                        const failed = { ...pair, translationError: productPromptTranslationError(error) };
+                        current.updateMetadata({ productImagePrompt: id
+                            ? { ...document, variants: { ...document.variants, [id]: failed } }
+                            : { ...document, prompt: failed } } as ProductPromptMetadata);
+                    }
+                } finally {
+                    if (jobs.current.get(id)?.controller === controller) jobs.current.delete(id);
+                }
+            }, 650);
+            jobs.current.set(id, { chinese, controller, timer });
+        }
+    }, [ctx.node.id, productId, doc]);
+    return {
+        cancel(id?: string) { cancelTranslation(jobs.current, id); retries.current.delete(id); },
+        retry(id: string | undefined, chinese: string) { retries.current.set(id, chinese); },
+    };
+}
+
 export function ProductPromptContent({ ctx }: { ctx: CanvasNodeContext }) {
     useGlobalPlatformRules();
     const productId = useExcelProductId(), doc = promptDocument(ctx.node);
-    const [translating, setTranslating] = useState(false);
     const [detailsOpen, setDetailsOpen] = useState(true);
     const latest = useRef(ctx); latest.current = ctx;
-    const controller = useRef<AbortController | null>(null);
+    const translations = useProductPromptTranslations(ctx, productId, doc);
     const parameter = doc && ctx.getNode(doc.parameterId);
     const contentMetadata = useRef(parameter?.metadata);
     contentMetadata.current = variantContentSnapshot(contentMetadata.current, parameter?.metadata);
@@ -45,38 +119,19 @@ export function ProductPromptContent({ ctx }: { ctx: CanvasNodeContext }) {
         english: projectImageReferences(displayedPair?.english || "", references) }), [displayedPair?.chinese, displayedPair?.english, references]);
     const alignment = useMemo(() => displayedPair?.alignment?.map(([a, b, c, d]) => [views.chinese.position(a), views.chinese.position(b),
         views.english.position(c), views.english.position(d)] as [number, number, number, number]), [displayedPair?.alignment, views]);
-    const chinese = pair?.chinese, translationError = pair?.translationError, translatedChinese = pair?.translatedChinese;
+    const translationError = pair?.translationError;
     const bilingual = useBilingualPromptSync({ chinese: views.chinese.text, english: views.english.text,
         alignment, ready: isPromptReady(pair) });
-    useEffect(() => {
-        if (!chinese?.trim() || chinese === translatedChinese || translationError) return;
-        const job = new AbortController(); controller.current = job;
-        setTranslating(true);
-        const timer = setTimeout(async () => {
-            try {
-                job.signal.throwIfAborted();
-                await translateProductPrompt(latest.current, productId, variantId, job.signal);
-            } catch (error) {
-                if (job.signal.aborted) return;
-                const current = latest.current, document = promptDocument(current.getNode(current.node.id));
-                const value = document && promptPair(document, variantId);
-                if (document && value?.chinese === chinese) {
-                    const translationError = productPromptTranslationError(error);
-                    current.updateMetadata({ productImagePrompt: variantId
-                        ? { ...document, variants: { ...document.variants, [variantId]: { ...value, translationError } } }
-                        : { ...document, prompt: { ...value, translationError } } } as ProductPromptMetadata);
-                }
-            } finally { if (controller.current === job) { controller.current = null; setTranslating(false); } }
-        }, 650);
-        return () => { clearTimeout(timer); job.abort(); if (controller.current === job) { controller.current = null; setTranslating(false); } };
-    }, [ctx.node.id, productId, variantId, chinese, translatedChinese, translationError]);
     const queueSelection = usePromptVariantSelectionQueue(ctx, doc?.parameterId);
     if (!doc || !pair) return <div className="p-3 text-xs">提示词数据不完整</div>;
-    const updatePair = (patch: Partial<BilingualPrompt>) => {
-        controller.current?.abort();
+    const updatePair = (patch: Partial<BilingualPrompt>, retry = false) => {
+        translations.cancel(variantId);
         const current = latest.current, document = promptDocument(current.getNode(current.node.id));
         if (!document) return;
-        const value = { ...promptPair(document, variantId)!, ...patch, alignment: undefined };
+        const existing = promptPair(document, variantId);
+        if (!existing) return;
+        const value = { ...existing, ...patch, alignment: retry ? existing.alignment : undefined };
+        if (retry) translations.retry(variantId, value.chinese);
         current.updateMetadata({ productImagePrompt: variantId
             ? { ...document, variants: { ...document.variants, [variantId]: value } }
             : { ...document, prompt: value } } as ProductPromptMetadata);
@@ -135,9 +190,10 @@ export function ProductPromptContent({ ctx }: { ctx: CanvasNodeContext }) {
                 <Languages aria-hidden className="size-3.5 shrink-0" />
                 <span role={failure ? "alert" : undefined} title={failure || undefined}
                     className={`min-w-0 flex-1 truncate ${failure ? "text-red-600 dark:text-red-400" : ""}`}>
-                    {failure || (translating ? "正在同步英文…" : isPromptReady(pair) ? "英文已同步" : "等待同步英文")}
+                    {failure || (needsTranslation(pair) ? "正在同步英文…" : isPromptReady(pair) ? "英文已同步" : "等待同步英文")}
                 </span>
-                {translationError ? <button type="button" title="重试翻译" aria-label="重试翻译" onClick={() => updatePair({ translationError: undefined })}
+                {translationError ? <button type="button" title="重试翻译" aria-label="重试翻译"
+                    onClick={() => updatePair({ translationError: undefined }, true)}
                     className="flex size-6 shrink-0 items-center justify-center rounded hover:bg-black/5 dark:hover:bg-white/10"><RotateCcw className="size-3.5" /></button> : null}
                 <span className="shrink-0 opacity-60">图片文字：{language}</span>
             </div>

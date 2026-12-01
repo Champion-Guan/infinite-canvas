@@ -36,6 +36,8 @@ async function saved(productId: string) {
     return result;
 }
 
+class RejectedTranslationResult extends Error {}
+
 async function request({ ctx, productId, signal, slotId, messages, assertCurrent, apply, onPhase, sourceKey, recoverOnly = false, onProgressText, canRetryFailure }: {
     ctx: CanvasNodeContext; productId: string; signal: AbortSignal; slotId: string; messages: AiTextMessage[];
     assertCurrent(): void; apply(text: string): void; onPhase?(phase: TextTaskPhase): void; sourceKey?: string; recoverOnly?: boolean;
@@ -84,7 +86,8 @@ async function request({ ctx, productId, signal, slotId, messages, assertCurrent
     }
     read();
     onPhase?.("requesting");
-    try { return await requestCanvasText({
+    let rejected: RejectedTranslationResult | undefined;
+    try { const result = await requestCanvasText({
         config, messages, signal, retry: !recoverOnly, recoverOnly, scope: { productId, nodeId: ctx.node.id, slotId },
         previous: read().metadata?.gatewayGenerationTasks?.find(task => task.slotId === slotId),
         onProgressText, canRetryFailure,
@@ -102,7 +105,12 @@ async function request({ ctx, productId, signal, slotId, messages, assertCurrent
             if (node.metadata?.gatewayGenerationTasks?.find(task => task.slotId === slotId)?.taskId !== receipt.taskId)
                 throw Error("已有更新的任务，未覆盖当前内容。");
             onPhase?.("validating");
-            apply(text);
+            try { apply(text); }
+            catch (error) {
+                if (!(error instanceof RejectedTranslationResult)) throw error;
+                // A rejected translation is consumed, but must not overwrite the original prompt.
+                rejected = error;
+            }
             const current = ctx.getNode(ctx.node.id)!;
             ctx.updateMetadata({ status: "success", gatewayGenerationReceipts: [
                 ...(current.metadata?.gatewayGenerationReceipts || []).filter(item => item.taskId !== receipt.taskId), receipt,
@@ -110,7 +118,7 @@ async function request({ ctx, productId, signal, slotId, messages, assertCurrent
             onPhase?.("saving-result");
             return saved(productId);
         },
-    }); } catch (error) {
+    }); if (rejected) throw rejected; return result; } catch (error) {
         if ((error as { code?: string } | null)?.code === "generation_result_unknown") {
             const task = read().metadata?.gatewayGenerationTasks?.find(task => task.slotId === slotId);
             if (task) throw Object.assign(Error((error as Error).message, { cause: error }),
@@ -815,7 +823,7 @@ confirmations 保留输入中的所有事项及原ID，imageKeys仅指向existin
     } finally { release(); }
 }
 
-export async function translateProductPrompt(ctx: CanvasNodeContext, productId: string, variantId: string | undefined, signal: AbortSignal) {
+export async function translateProductPrompt(ctx: CanvasNodeContext, productId: string, variantId: string | undefined, signal: AbortSignal, explicitRetry = false) {
     const release = productCanvasResidency.acquire(productId);
     try {
     signal.throwIfAborted();
@@ -827,16 +835,22 @@ export async function translateProductPrompt(ctx: CanvasNodeContext, productId: 
         const doc = promptDocument(ctx.getNode(ctx.node.id));
         if (!doc || promptPair(doc, variantId)?.chinese !== chinese) throw Error("中文已更改，旧翻译已丢弃。");
     };
-    await request({ ctx, productId, signal, slotId: `product-prompt-translation:${variantId || "base"}`, assertCurrent,
+    const slotId = `product-prompt-translation:${variantId || "base"}`;
+    const run = (recoverOnly = false) => request({ ctx, productId, signal, slotId, assertCurrent, recoverOnly,
         messages: [{ role: "system", content: PRODUCT_TRANSLATION_ROLE }, { role: "user", content: chinese }],
         apply: text => {
             const raw = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-            const aligned = raw.startsWith("{") ? readBilingualSegments(JSON.parse(raw)) : undefined;
-            if (raw.startsWith("{") && !aligned) throw Error("翻译缺少双语对应片段，请重试。");
-            if (aligned && aligned.chinese !== chinese.trim()) throw Error("翻译对应的中文与原文不一致，请重试。");
-            const english = validateEnglishPrompt(aligned?.english || raw), doc = promptDocument(ctx.getNode(ctx.node.id))!;
+            let aligned: ReturnType<typeof readBilingualSegments>, english: string;
+            try {
+                if (raw.startsWith("{")) aligned = readBilingualSegments(JSON.parse(raw));
+            } catch { throw new RejectedTranslationResult("翻译缺少有效的双语对应片段，请重试。"); }
+            if (raw.startsWith("{") && !aligned) throw new RejectedTranslationResult("翻译缺少双语对应片段，请重试。");
+            if (aligned && aligned.chinese !== chinese.trim()) throw new RejectedTranslationResult("翻译对应的中文与原文不一致，请重试。");
+            try { english = validateEnglishPrompt(aligned?.english || raw); }
+            catch (error) { throw new RejectedTranslationResult((error as Error).message); }
             if (JSON.stringify(factTokens(chinese).sort()) !== JSON.stringify(factTokens(english).sort()))
-                throw Error("翻译改变了待确认变量关联，原英文已保留，请重试。");
+                throw new RejectedTranslationResult("翻译改变了待确认变量关联，原英文已保留，请重试。");
+            const doc = promptDocument(ctx.getNode(ctx.node.id))!;
             const leading = chinese.length - chinese.trimStart().length;
             const pair = { ...promptPair(doc, variantId)!, english, translatedChinese: chinese,
                 alignment: aligned?.alignment?.map(([a, b, c, d]) => [a + leading, b + leading, c, d] as [number, number, number, number]),
@@ -845,5 +859,27 @@ export async function translateProductPrompt(ctx: CanvasNodeContext, productId: 
                 ? { ...doc, variants: { ...doc.variants, [variantId]: pair } } : { ...doc, prompt: pair } } as ProductPromptMetadata);
         },
     });
+    const previous = ctx.getNode(ctx.node.id)?.metadata?.gatewayGenerationTasks?.find(task => task.slotId === slotId);
+    if (explicitRetry && previous) {
+        const scope = { productId, nodeId: ctx.node.id };
+        const existing = await queryCanvasTextTask(scope, previous, signal).catch(error => {
+            if ((error as { code?: string }).code !== "generation_not_found") throw error;
+        });
+        assertCurrent();
+        if (existing?.state === "succeeded") {
+            const current = ctx.getNode(ctx.node.id)!;
+            const receipt = current.metadata?.gatewayGenerationReceipts?.find(item => item.taskId === previous.taskId);
+            if (receipt && promptPair(promptDocument(current)!, variantId)?.translatedChinese === chinese) {
+                await saved(productId);
+                if (!existing.applied) await confirmSavedCanvasText(scope, receipt, signal);
+                return;
+            }
+            if (!existing.applied) {
+                try { await run(true); return; }
+                catch (error) { if (!(error instanceof RejectedTranslationResult)) throw error; }
+            }
+        }
+    }
+    await run();
     } finally { release(); }
 }
