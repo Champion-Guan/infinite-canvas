@@ -8,11 +8,11 @@ import { productMainImages } from "./产品主图规则";
 import type { ProductVariantMetadata } from "./产品变体规则";
 import { PRODUCT_PLANNING_OUTPUT, PRODUCT_TRANSLATION_ROLE } from "./商品视觉策划指令";
 import { imagePlanningSystemPrompt } from "../系统提示词/分类提示词规则";
-import { productPlanningRequirements, validateProductPlanRequirements } from "./商品策划任务规则";
+import { customProductMainImageCount, productPlanningRequirements, validateCustomProductMainImages, validateProductPlanRequirements } from "./商品策划任务规则";
 import { parseProductImagePlan, planningFingerprint, productPlanningChanges, productPlanningFacts, promptDocument, promptPair,
     validateEnglishPrompt, productPlanningParameters, type ProductPromptMetadata } from "./商品提示词规则";
 import { productPlanOps } from "./商品提示词画布";
-import { runProductPlanningTask } from "./商品策划任务状态";
+import { planningSourceChangedCode, planningSourceChangedMessage, runProductPlanningTask } from "./商品策划任务状态";
 import { productPlanningRecovery, productPlanningResolutionPatch } from "./商品策划恢复入口";
 import { requireModelConfigured } from "../产品配置/模型配置门禁";
 import { notifyProductPlanning } from "./商品策划完成通知";
@@ -111,6 +111,11 @@ async function request({ ctx, productId, signal, slotId, messages, assertCurrent
             return saved(productId);
         },
     }); } catch (error) {
+        if ((error as { code?: string } | null)?.code === "generation_result_unknown") {
+            const task = read().metadata?.gatewayGenerationTasks?.find(task => task.slotId === slotId);
+            if (task) throw Object.assign(Error((error as Error).message, { cause: error }),
+                { code: "generation_result_unknown", planningTaskId: task.taskId });
+        }
         if (["invalid_generation_request", "generation_body_too_large"].includes((error as { code?: string }).code || "")) {
             const task = read().metadata?.gatewayGenerationTasks?.find(task => task.slotId === slotId);
             if (task) {
@@ -191,7 +196,8 @@ function planningRequestLimiter(initialLimit: number, signal: AbortSignal) {
 }
 
 export async function planProductImages(ctx: CanvasNodeContext, productId: string, signal: AbortSignal, onPhase?: (phase: TextTaskPhase) => void,
-    options: { batched?: boolean; recoverOnly?: boolean; repairOnly?: boolean; onRepairProgress?(progress: VariantRepairProgress): void } = {}) {
+    options: { batched?: boolean; recoverOnly?: boolean; repairOnly?: boolean; restartWithCurrentSource?: boolean;
+        confirmedRetryTaskId?: string; onRepairProgress?(progress: VariantRepairProgress): void } = {}) {
     const node = ctx.getNode(ctx.node.id);
     const inherited = node && inheritedProductPlanningPatch(node, productId);
     if (inherited) {
@@ -237,7 +243,7 @@ export async function planProductImages(ctx: CanvasNodeContext, productId: strin
             for (;;) {
                 try {
                     return await executeProductImagePlan(ctx, productId, signal, onPhase, options.recoverOnly === true, options.repairOnly === true,
-                        batched ? report : options.onRepairProgress, batched, explicitRetries);
+                        batched ? report : options.onRepairProgress, batched, explicitRetries, options.restartWithCurrentSource === true, options.confirmedRetryTaskId);
                 } catch (error) {
                     if (!batched || !stagedRetryCodes.has((error as {code?: string} | null)?.code || "") || retries >= 2) throw error;
                     signal.throwIfAborted();
@@ -258,7 +264,7 @@ export async function planProductImages(ctx: CanvasNodeContext, productId: strin
 
 async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string, signal: AbortSignal, onPhase?: (phase: TextTaskPhase) => void,
     recoverOnly = false, repairOnly = false, onRepairProgress?: (progress: VariantRepairProgress) => void, batched = false,
-    explicitlyRetriedTasks?: ReadonlySet<string>) {
+    explicitlyRetriedTasks?: ReadonlySet<string>, restartWithCurrentSource = false, confirmedRetryTaskId?: string) {
     const release = productCanvasResidency.acquire(productId);
     try {
     signal.throwIfAborted();
@@ -307,6 +313,7 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
     const requirements = productPlanningRequirements(metadata);
     const requirementsSnapshot = JSON.stringify(requirements);
     const variantIds = facts.variants.map(variant => variant.id);
+    const mainImageCount = customProductMainImageCount(metadata);
     const confirmationInputs = confirmationPlanInputs(metadata as ConfirmationMetadata);
     const confirmationSnapshot = JSON.stringify(confirmationInputs);
     const promptSnapshot = () => JSON.stringify(ctx.getNodes().flatMap(node => {
@@ -320,8 +327,10 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
             || JSON.stringify(confirmationPlanInputs(current.metadata as ConfirmationMetadata)) !== confirmationSnapshot
             || (batched && (imagePlanningSystemPrompt(useConfigStore.getState().config) !== planningRole
                 || JSON.stringify(productPlanningRequirements(current.metadata as ProductVariantMetadata)) !== requirementsSnapshot))
-            || promptSnapshot() !== originalPrompts)
+            || promptSnapshot() !== originalPrompts) {
+            if (batched) throw Object.assign(Error(planningSourceChangedMessage), { code: planningSourceChangedCode });
             throw Error("商品资料或参考图已更改，请用最新资料重新策划；原有卡片已保留。");
+        }
     };
     const source = [fingerprint, confirmationSnapshot, originalPrompts, planningRole, PRODUCT_PLANNING_OUTPUT,
         ...(batched ? [PRODUCT_OUTLINE_OUTPUT, PRODUCT_BATCH_ROLE, requirements] : [])];
@@ -338,8 +347,14 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
         ? await productPlanningRequestKey([previousParallelKey, "adaptive-image-groups-v2", PRODUCT_CONCISE_OUTLINE]) : previousParallelKey;
     // Old in-flight outlines must keep byte-identical messages and request identity.
     const linkedOutline = adaptive && resumedSource !== adaptiveKey;
-    const requestKey = linkedOutline
+    const outlineKey = linkedOutline
         ? await productPlanningRequestKey([adaptiveKey, PRODUCT_OUTLINE_CONFIRMATION_LINKS]) : adaptiveKey;
+    const mainImageInstruction = batched && mainImageCount !== undefined
+        && resumedSource !== outlineKey && savedProductPlanningCandidate(parameter)?.requestKey !== outlineKey
+        ? `本次每款要求 ${mainImageCount} 张主图。images 中 kind 为 main 的用途必须恰好有 ${mainImageCount} 个。每个用途自动用于所有选中变体，主图用途使用共用名称，禁止按款号复制用途。previousImages 仅用于复用有效用途的 key，旧卡数量与本次规则冲突时以本次规则为准。`
+        : undefined;
+    const requestKey = mainImageInstruction
+        ? await productPlanningRequestKey([outlineKey, mainImageInstruction]) : outlineKey;
     signal.throwIfAborted(); assertCurrent();
     let candidate = productPlanningCandidate(ctx.getNode(parameter.id), requestKey);
     if (repairOnly && !candidate) throw Error("商品资料或提示词已变化，未重做整套策划。请核对后明确重新策划。");
@@ -420,13 +435,22 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
     if (batched) {
         const runSerial = planningRequestLimiter(1, signal);
         const checkpoint = savedProductPlanningCandidate(ctx.getNode(parameter.id));
-        if ((recovery?.kind === "resume" && productPlanningTaskSource(parameter, recovery.slotId) !== requestKey) ||
-            (checkpoint?.batches && checkpoint.requestKey !== requestKey))
-            throw Error("商品资料、参考图或策划设置已更改。请恢复原设置后继续；已保存的批次和原卡片不会被覆盖。");
-        if (candidate?.batches) await settle(candidate);
+        // A replacement request may be recorded before its first checkpoint is available.
+        const sourceChanged = recovery?.kind === "resume"
+            ? resumedSource !== requestKey
+            : checkpoint?.batches && checkpoint.requestKey !== requestKey;
+        if (sourceChanged && !restartWithCurrentSource)
+            throw Object.assign(Error(planningSourceChangedMessage), { code: planningSourceChangedCode });
+        if (candidate?.batches) {
+            if (mainImageCount !== undefined)
+                validateCustomProductMainImages(JSON.parse(candidate.response).images, mainImageCount);
+            await settle(candidate);
+        }
         const candidateTask = (slotId: string) => ctx.getNode(parameter.id)?.metadata?.gatewayGenerationTasks?.find(task => task.slotId === slotId);
         const canRetryFailure: NonNullable<Parameters<typeof requestCanvasText>[0]["canRetryFailure"]> = (job, replacing) =>
-            retryableBatchFailure(job, replacing) || Boolean(replacing && explicitlyRetriedTasks?.has(job.id)
+            retryableBatchFailure(job, replacing)
+            || Boolean(replacing && confirmedRetryTaskId === job.id && job.reason === "upstream_result_missing")
+            || Boolean(replacing && explicitlyRetriedTasks?.has(job.id)
                 && job.reason === "upstream_http_error" && [400, 401, 403, 404, 413, 422].includes(job.result?.status || 0));
         const checkpointResult = (response: string, slotId: string, progress: VariantRepairProgress) => {
             const task = candidateTask(slotId);
@@ -440,12 +464,12 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
             onRepairProgress?.(base ? {...progress, base} : progress);
         };
         const runBatch = async (slotId: string, role: string, content: Exclude<AiTextMessage["content"], string>,
-            consume: (text: string) => string, phase: TextTaskPhase = "writing-batch") => {
+            consume: (text: string) => string, phase: TextTaskPhase = "writing-batch", recoverOnly = false) => {
             activeSlot = slotId;
             let result: (VariantRepairProgress & {done: boolean}) | undefined;
             let invalid: unknown;
             await runSerial(() => request({ctx, productId, signal, slotId, assertCurrent, sourceKey: requestKey,
-                canRetryFailure,
+                canRetryFailure, recoverOnly,
                 onPhase: value => onPhase?.(slotId === PRODUCT_BATCH_SLOT && value === "requesting" ? phase : value),
                 messages: [{role: "system", content: role}, {role: "user", content}],
                 apply: text => {
@@ -460,20 +484,37 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
                     else checkpointResult(response, slotId, {total: batch.total, completed: batch.completed});
                     result = {total: batch.total, completed: batch.completed, done: !batch.scope.length};
                 }}));
-            if (invalid || !result) throw Object.assign(Error(slotId === PRODUCT_OUTLINE_SLOT
-                ? "首轮方案未通过检查；原有提示词已保留，请继续策划。"
-                : "本批提示词未通过检查；此前批次已保存，请继续策划。", {cause: invalid}), {code: "product_plan_batch_invalid"});
+            if (invalid || !result) {
+                const message = slotId === PRODUCT_OUTLINE_SLOT
+                    ? `首轮方案未通过检查。${invalid instanceof Error ? invalid.message : "原有提示词已保留，请继续策划。"}`
+                    : "本批提示词未通过检查；此前批次已保存，请继续策划。";
+                throw Object.assign(Error(message, {cause: invalid}), {code: "product_plan_batch_invalid"});
+            }
             reportBatch({total: result.total, completed: result.completed});
             return result.done;
         };
         let done = false;
         if (!candidate?.batches) {
-            const ids = new Set([...facts.images.map(image => image.id), ...confirmationPlanningImages(metadata).map(image => image.id)]);
-            const content = await withReferences({facts, requirements, confirmationInputs, previousImages: previousImages()}, ids);
             const outlineRole = `${planningRole}\n\n${PRODUCT_OUTLINE_OUTPUT}` + (adaptive ? `\n\n${PRODUCT_CONCISE_OUTLINE}` : "")
-                + (linkedOutline ? `\n\n${PRODUCT_OUTLINE_CONFIRMATION_LINKS}` : "");
-            done = await runBatch(PRODUCT_OUTLINE_SLOT, outlineRole, content,
-                text => productPlanningOutline(text, validate, shareVariantPrompts, adaptive ? confirmationFields(metadata) : undefined));
+                + (linkedOutline ? `\n\n${PRODUCT_OUTLINE_CONFIRMATION_LINKS}` : "")
+                + (mainImageInstruction ? `\n\n${mainImageInstruction}` : "");
+            const singleMainVariants = (mainImageCount ?? requirements.production?.mainAndCarousel.mainCount) === 1 ? facts.variants : undefined;
+            const consumeOutline = (text: string) => productPlanningOutline(text, validate, shareVariantPrompts,
+                adaptive ? confirmationFields(metadata) : undefined, singleMainVariants);
+            const previous = candidateTask(PRODUCT_OUTLINE_SLOT);
+            // A prior validation failure can leave a completed result and receipt without an outline checkpoint.
+            if (shareVariantPrompts && singleMainVariants && previous && productPlanningTaskSource(parameter, PRODUCT_OUTLINE_SLOT) === requestKey
+                && parameter.metadata?.gatewayGenerationReceipts?.some(receipt => receipt.taskId === previous.taskId)) {
+                try { done = await runBatch(PRODUCT_OUTLINE_SLOT, outlineRole, [], consumeOutline, "writing-batch", true); }
+                catch (error) {
+                    if ((error as {code?: string} | null)?.code !== "product_plan_batch_invalid") throw error;
+                }
+            }
+            if (!done && !candidate?.batches) {
+                const ids = new Set([...facts.images.map(image => image.id), ...confirmationPlanningImages(metadata).map(image => image.id)]);
+                const content = await withReferences({facts, requirements, confirmationInputs, previousImages: previousImages()}, ids);
+                done = await runBatch(PRODUCT_OUTLINE_SLOT, outlineRole, content, consumeOutline);
+            }
         } else reportBatch(candidate.batches);
         const batchRequest = async (batch: ReturnType<typeof productPlanningBatch>) => {
             const targetVariants = new Set(batch.scope.map(item => item.variantId).filter(id => id !== null));
@@ -492,7 +533,9 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
                 requirements, overview: batch.overview, style: batch.style, images: batch.images, targets: batch.scope,
                 confirmations: batch.confirmations.filter(field => field.imageKeys.some(key => targetKeys.has(key))), confirmationInputs: scopedInputs}, ids);
             const role = batch.mode === "patch" ? PRODUCT_VARIANT_PATCH_ROLE : `${planningRole}\n\n${PRODUCT_BATCH_ROLE}`
-                + (batch.mode === "base" ? `\n\n${PRODUCT_SHARED_BASE_ROLE}` : "");
+                + (batch.mode === "base" ? `\n\n${PRODUCT_SHARED_BASE_ROLE}` : "")
+                + (batch.images.some(image => "variantMainBriefs" in image)
+                    ? "\n\n有 variantMainBriefs 时，用目标 variantId 对应的原构图与设计说明撰写主图全文，沿用共用用途的 key 和交付规格。" : "");
             const phase = batch.mode === "base" ? "writing-base" : batch.mode === "patch" ? "writing-variants" : "writing-batch";
             return {role, content, phase} as const;
         };
@@ -546,6 +589,7 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
             const failure = results.find((item): item is PromiseRejectedResult => item.status === "rejected");
             if (failure) {
                 // Each group already used its own retry budget. Keep successful groups and do not restart the whole run.
+                if (failure.reason?.code === "generation_result_unknown") throw failure.reason;
                 throw Error(failure.reason instanceof Error ? failure.reason.message : "部分图片组未完成，其他组的进度已保存。",
                     {cause: failure.reason});
             }

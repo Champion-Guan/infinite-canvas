@@ -9,7 +9,7 @@ import { recoverGenerationResponse } from "../生成任务/本机任务响应恢
 
 export async function queryCanvasTextTask(scope: { productId: string; nodeId: string }, task: CanvasImageTask, signal: AbortSignal) {
     const host = (window as unknown as { __guanGenerationHost?: {
-        get(id: string): Promise<{ id: string; productId: string; nodeId: string; state: string; applied: boolean }>;
+        get(id: string): Promise<{ id: string; productId: string; nodeId: string; state: string; applied: boolean; reason?: string }>;
     } }).__guanGenerationHost;
     if (!host?.get) throw Error("本机任务查询端口尚未接入，请重新打开工作台。");
     const result = await recoverGenerationResponse(() => host.get(task.taskId), { signal });

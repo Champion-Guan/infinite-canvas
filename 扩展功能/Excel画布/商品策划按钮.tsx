@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, RotateCcw, Sparkles, X } from "lucide-react";
+import { App } from "antd";
 import type { CanvasNodeContext } from "@/types/canvas-plugin";
 import { promptDocument, productPromptTitle, type ProductPromptMetadata } from "./商品提示词规则";
 import { productVariants } from "./产品变体规则";
@@ -14,10 +15,11 @@ import { productPlanningRecovery, productPlanningRecoveryError, type PlanningRec
 import { inheritedProductPlanningPatch } from "./商品策划副本规则";
 import { retryPlanningSave, useAutomaticPlanningSave } from "./策划自动保存";
 import { StatusDetails } from "../主题/状态详情";
-import type { ProductPlanningTask } from "./商品策划任务状态";
+import { planningSourceChangedCode, planningSourceChangedMessage, type ProductPlanningTask } from "./商品策划任务状态";
 import type { VariantRepairProgress } from "./商品策划协议恢复";
 
 export function ProductPlanningButton({ ctx, productId }: { ctx: CanvasNodeContext; productId: string }) {
+    const { modal } = App.useApp();
     const [busy, setBusy] = useState(false), [error, setError] = useState("");
     const [phase, setPhase] = useState<TextTaskPhase | null>(null);
     const [repairProgress, setRepairProgress] = useState<VariantRepairProgress | null>(null);
@@ -25,8 +27,14 @@ export function ProductPlanningButton({ ctx, productId }: { ctx: CanvasNodeConte
     const inherited = inheritedProductPlanningPatch(ctx.node, productId);
     const recovery = inherited ? undefined : productPlanningRecovery(ctx.node);
     const task = (ctx.node.metadata as { productPlanningTask?: ProductPlanningTask })?.productPlanningTask;
-    const visibleError = error || (!inherited && task?.status === "error" ? "上次策划未完成，原任务记录已保留。请按下方入口继续。" : "");
-    const actionLabel = recovery?.kind === "save" ? "重试保存" : recovery?.label || (!inherited && (ctx.node.metadata as PlanningRecoveryMetadata)?.productPlanningResolution ? "重新策划" : "AI写提示词");
+    const sourceChanged = !inherited && task?.status === "error" && task.failureCode === planningSourceChangedCode;
+    const restartWithCurrentSource = sourceChanged && recovery?.kind === "resume";
+    const unconfirmed = !inherited && recovery?.kind === "resume" && task?.status === "error" && task.unconfirmedTaskId;
+    const visibleError = error || (sourceChanged ? planningSourceChangedMessage
+        : unconfirmed ? "本机未收到策划结果。点「继续策划」可检查原任务并查看可用操作。"
+        : !inherited && task?.status === "error" ? "上次策划未完成，原任务记录已保留。请按下方入口继续。" : "");
+    const actionLabel = restartWithCurrentSource ? "按当前资料重新策划"
+        : recovery?.kind === "save" ? "重试保存" : recovery?.label || (!inherited && (ctx.node.metadata as PlanningRecoveryMetadata)?.productPlanningResolution ? "重新策划" : "AI写提示词");
     const controller = useRef<AbortController | null>(null);
     const runningAction = useRef<typeof recovery>(undefined);
     useEffect(() => {
@@ -48,10 +56,41 @@ export function ProductPlanningButton({ ctx, productId }: { ctx: CanvasNodeConte
         runningAction.current = recovery;
         controller.current = job; setBusy(true); setError(""); setPhase("preparing"); setRepairProgress(null);
         try {
+            let confirmedRetryTaskId: string | undefined;
+            if (!automatic && recovery?.kind === "resume") {
+                const previous = ctx.getNode(ctx.node.id)?.metadata?.gatewayGenerationTasks?.find(item => item.taskId === task?.unconfirmedTaskId) ?? recovery;
+                const { queryCanvasTextTask } = await import("../画布生成/原画布文本调用");
+                setPhase("checking");
+                try {
+                    const result = await queryCanvasTextTask({ productId, nodeId: ctx.node.id }, previous, job.signal);
+                    job.signal.throwIfAborted();
+                    if (result.state === "failed" && result.reason === "upstream_result_missing") {
+                        const confirmed = await new Promise<boolean>(resolve => {
+                            const finish = (confirmed: boolean) => {
+                                job.signal.removeEventListener("abort", close);
+                                resolve(confirmed);
+                            };
+                            const dialog = modal.confirm({
+                                title: previous.slotId === "product-image-plan-outline" ? "重新提交策划提纲？" : "重新提交未完成的策划批次？",
+                                content: "本机没有收到这次请求的结果，渠道可能已经计费。重新提交可能产生新的费用，已保存的提示词和批次会保留。",
+                                okText: "重新提交", cancelText: "取消", autoFocusButton: "cancel",
+                                onOk: () => finish(true), onCancel: () => finish(false),
+                            });
+                            const close = () => { dialog.destroy(); finish(false); };
+                            job.signal.addEventListener("abort", close, { once: true });
+                        });
+                        if (!confirmed) { setPhase(null); return false; }
+                        confirmedRetryTaskId = previous.taskId;
+                    }
+                } catch (error) {
+                    if ((error as { code?: string } | null)?.code !== "generation_not_found") throw error;
+                }
+            }
             const { planProductImages } = await import("./商品策划请求");
             job.signal.throwIfAborted();
             await planProductImages(ctx, productId, job.signal, value => { if (controller.current === job && !job.signal.aborted) setPhase(value); },
                 { batched: true, recoverOnly: recovery?.kind === "save" || recovery?.kind === "query", repairOnly: recovery?.kind === "repair",
+                    restartWithCurrentSource: !automatic && restartWithCurrentSource, confirmedRetryTaskId,
                     onRepairProgress: value => { if (controller.current === job && !job.signal.aborted) setRepairProgress(value); } });
             return false;
         } catch (error) {
@@ -68,7 +107,7 @@ export function ProductPlanningButton({ ctx, productId }: { ctx: CanvasNodeConte
         identity: recovery?.kind === "save" ? `${productId}:${ctx.node.id}:${recovery.taskId}` : "",
         busy, start: () => start(true),
     });
-    const progress = repairProgress ?? (recovery?.kind === "resume" ? recovery.progress : undefined);
+    const progress = repairProgress ?? (recovery?.kind === "resume" && !restartWithCurrentSource ? recovery.progress : undefined);
     return <div className="min-w-0 shrink-0 text-right">
         <AppleActionButton onClick={busy ? () => { controller.current?.abort(); controller.current = null; setBusy(false); setPhase("stopped"); } : () => void start()}
             aria-label={busy ? runningAction.current ? "停止等待" : "取消策划" : actionLabel}
@@ -86,7 +125,7 @@ export function ProductPlanningButton({ ctx, productId }: { ctx: CanvasNodeConte
         {!busy && (visibleError || recovery) ? <div className="mt-1 flex justify-end">
             <StatusDetails label={visibleError ? recovery?.kind === "save" ? "保存待确认" : recovery ? "策划失败" : "待重新策划" : "任务详情"} failed={Boolean(visibleError)}>
                 {visibleError ? <p>{visibleError}</p> : null}
-                {recovery ? <p className="text-muted-foreground">{recovery.hint}</p> : null}
+                {recovery && !restartWithCurrentSource ? <p className="text-muted-foreground">{recovery.hint}</p> : null}
                 <button type="button" className="inline-flex items-center gap-1.5 rounded-md border border-current/20 px-2.5 py-1.5"
                     onClick={() => void start()}><RotateCcw aria-hidden className="size-3.5" />{actionLabel}</button>
             </StatusDetails>

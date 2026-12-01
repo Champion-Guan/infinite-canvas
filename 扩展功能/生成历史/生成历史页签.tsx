@@ -29,7 +29,7 @@ import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/ty
 const STATUS_COLOR: Record<string, string> = { success: "#22c55e", loading: "#f59e0b", error: "#ef4444", idle: "transparent" };
 const historyNodeKey = (node: CanvasNodeData) => node.id;
 
-export const CanvasGenerationHistoryTab = memo(function CanvasGenerationHistoryTab({ nodes, connections, getCurrentNode, onPreviewNode, onRetryNode, theme }: { nodes: CanvasNodeData[]; connections: CanvasConnection[]; getCurrentNode: (id: string) => CanvasNodeData | undefined; onPreviewNode: (nodeId: string) => void; onRetryNode: (node: CanvasNodeData, imageId?: string) => void | Promise<void>; theme: CanvasTheme }) {
+export const CanvasGenerationHistoryTab = memo(function CanvasGenerationHistoryTab({ nodes, connections, getCurrentNode, onPreviewNode, onRetryNode, theme }: { nodes: CanvasNodeData[]; connections: CanvasConnection[]; getCurrentNode: (id: string) => CanvasNodeData | undefined; onPreviewNode: (nodeId: string, imageId?: string) => void; onRetryNode: (node: CanvasNodeData, imageId?: string) => void | Promise<void>; theme: CanvasTheme }) {
     const productActive = useProductActive();
     const sorted = useCanvasSidePanelStore((state) => state.historySorted);
     const toggleHistorySorted = useCanvasSidePanelStore((state) => state.toggleHistorySorted);
@@ -132,22 +132,23 @@ export const CanvasGenerationHistoryTab = memo(function CanvasGenerationHistoryT
                             const nodeRetryTargets = [...nodeFailed, ...invalidFiles.filter(file => !nodeFailed.some(target => target.imageId === file.imageId)
                                 && !imageSizeRetryBlocked(file.imageId ? node.metadata?.images?.find(image => image.id === file.imageId) : node.metadata)).map(file => ({ node, imageId: file.imageId, unavailableStorageKey: file.storageKey }))];
                             const nodeFiles = filesByNode.get(node.id)?.valid || [];
+                            const previewFile = nodeFiles.find(file => file.imageId === node.metadata?.primaryImageId) || nodeFiles[0];
                             const busy = node.metadata?.status === "loading" || node.metadata?.images?.some(image => image.status === "loading");
                             return (
                             <motion.div key={node.id} layout={displayedHistory.length <= 80 ? "position" : false} layoutDependency={sorted} transition={{ layout: { type: "spring", bounce: 0, duration: .28 } }} onClick={event => { if (selectionMode && event.target instanceof Element && !event.target.closest("button,input,label")) toggleHistorySelection(node.id); }} className={cn("guan-history-list-card flex w-full flex-wrap items-center gap-2 rounded-lg px-2 py-2 text-left text-xs transition-colors hover:bg-black/5 dark:hover:bg-white/10", selectionMode && nodeFiles.some(file => selectedHistoryIds.has(file.id)) && "bg-black/5 dark:bg-white/10")}>
                                 <AnimatePresence initial={false}>{selectionMode ? <SelectionInline key="selection">
                                     <Checkbox aria-label={`勾选${node.title || "生成任务"}`} disabled={downloading || !nodeFiles.length} checked={nodeFiles.length > 0 && nodeFiles.every(file => selectedHistoryIds.has(file.id))} indeterminate={nodeFiles.some(file => selectedHistoryIds.has(file.id)) && !nodeFiles.every(file => selectedHistoryIds.has(file.id))} onChange={() => toggleHistorySelection(node.id)} />
                                 </SelectionInline> : null}</AnimatePresence>
-                                <button type="button" disabled={!nodeFiles.length} onClick={() => onPreviewNode(node.id)} className="shrink-0 disabled:cursor-default disabled:opacity-50" aria-label={nodeFiles.length ? `预览${node.title || "生成任务"}` : `${node.title || "生成任务"}暂无成功图片`}>
-                                {node.type === CanvasNodeType.Image && (node.metadata?.content || node.metadata?.images?.find((image) => image.content)?.content) ? (
-                                    <MediaThumbnail storageKey={node.metadata.storageKey || node.metadata.images?.find(image => image.content)?.storageKey} fallback={node.metadata.content || node.metadata.images?.find(image => image.content)?.content} className="size-10 shrink-0 rounded-md object-cover guan-image-shared-element" style={{ viewTransitionName: `guan-history-${node.id}` }} />
+                                <button type="button" disabled={!nodeFiles.length} onClick={() => onPreviewNode(node.id, previewFile?.imageId)} className="shrink-0 disabled:cursor-default disabled:opacity-50" aria-label={nodeFiles.length ? `预览${node.title || "生成任务"}` : `${node.title || "生成任务"}暂无成功图片`}>
+                                {node.type === CanvasNodeType.Image && previewFile ? (
+                                    <MediaThumbnail storageKey={previewFile.storageKey} fallback={previewFile.content} className="size-10 shrink-0 rounded-md object-cover guan-image-shared-element" style={{ viewTransitionName: `guan-history-${node.id}` }} />
                                 ) : (
                                     <span className="grid size-10 shrink-0 place-items-center rounded-md bg-black/5 dark:bg-white/10">
                                         {node.type === CanvasNodeType.Video ? <Video className="size-4 opacity-60" /> : <ImageIcon className="size-4 opacity-60" />}
                                     </span>
                                 )}
                                 </button>
-                                <button type="button" disabled={downloading || (!selectionMode && !nodeFiles.length)} onClick={() => selectionMode ? toggleHistorySelection(node.id) : onPreviewNode(node.id)} className="flex min-w-0 flex-1 items-center gap-2 self-stretch text-left" aria-label={selectionMode ? `选择${node.title || "生成任务"}` : nodeFiles.length ? `查看${node.title || "生成任务"}的成功图片` : `${node.title || "生成任务"}暂无成功图片`}>
+                                <button type="button" disabled={downloading || (!selectionMode && !nodeFiles.length)} onClick={() => selectionMode ? toggleHistorySelection(node.id) : onPreviewNode(node.id, previewFile?.imageId)} className="flex min-w-0 flex-1 items-center gap-2 self-stretch text-left" aria-label={selectionMode ? `选择${node.title || "生成任务"}` : nodeFiles.length ? `查看${node.title || "生成任务"}的成功图片` : `${node.title || "生成任务"}暂无成功图片`}>
                                 <span className="size-2 shrink-0 rounded-full" style={{ background: invalid ? STATUS_COLOR.error : STATUS_COLOR[node.metadata?.status || "idle"] || STATUS_COLOR.idle }} />
                                 <span className="min-w-0 flex-1 break-words">
                                     <span className="font-medium">{node.title || (node.type === CanvasNodeType.Video ? "生成视频" : "生成图片")}</span>

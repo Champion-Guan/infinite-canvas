@@ -76,6 +76,92 @@ function configureVariants(f, ids) {
     });
 }
 
+test('自定义规则的每款一张主图把六个按款号命名的主图用途合为一张卡，各款正文保留原设计', async () => {
+    const ids = ['34-01', '51-02', '13-03', '38-04', '43-05', '68-06'];
+    let outlines = 0;
+    const variantTargets = [];
+    const f = fixture(request => {
+        const {targets} = requestData(request);
+        if (targets) {
+            assert.equal(outlines, 1);
+            variantTargets.push(...targets.flatMap(target => target.variantId || []));
+            if (targets[0].variantId) {
+                const [image] = requestData(request).images;
+                assert.equal(image.name, '主图');
+                return {prompts: targets.map(target => {
+                    assert.equal(image.variantMainBriefs[target.variantId].composition, `${target.variantId} 专属构图`);
+                    return {...batchPatch(0,1).prompts[0], ...target};
+                })};
+            }
+            return sharedResponse(request, 1);
+        }
+        assert.match(request.messages[0].content, /每款要求 1 张主图/);
+        assert.equal(f.operations.length, 0);
+        outlines++;
+        const outline = batchOutline(ids.length);
+        outline.images.forEach((image, index) => {
+            image.name = index % 2 === 0 ? `主图｜${ids[index]} 款式说明` : `${ids[index]} 主图`;
+            image.composition = `${ids[index]} 专属构图`;
+            image.delivery.width = 1152;
+            image.delivery.height = 1536;
+        });
+        return outline;
+    });
+    configureVariants(f, ids);
+    f.parameter.metadata.productVariants.forEach((variant, index) => { variant.name = ids[index]; });
+    f.parameter.metadata.productPlatform = 'Wildberries';
+    const {globalPlatformRules} = f.loader.load('Excel画布/平台规则全局状态.ts');
+    await globalPlatformRules.initialize({
+        getItem: () => JSON.stringify({version: 1, rules: {
+            Wildberries: '主图/轮播图：共11张（主图1张、轮播图10张），1152 x 1536 px ，3 : 4 ，PNG ，单张小于10MB 。',
+        }}),
+    });
+    await f.run({batched:true});
+    assert.deepEqual(variantTargets.sort(), [...ids].sort());
+    const mains = f.nodes.filter(node => !node.metadata.productPromptRetired && f.rules.promptDocument(node)?.kind === 'main');
+    assert.equal(mains.length, 1);
+    assert.equal(mains[0].title, '主图');
+    assert.deepEqual(Object.keys(f.rules.promptDocument(mains[0]).variants).sort(), [...ids].sort());
+});
+
+test('继续策划会先重新解析已保存的单款主图方案，沿用提纲任务身份', async () => {
+    const outline = batchOutline(1);
+    outline.images[0].name = '主图';
+    const f = fixture(request => {
+        if (request.recoverOnly) {
+            assert.equal(request.previous.taskId, 'task-1');
+            assert.deepEqual(request.messages[1].content, []);
+            return outline;
+        }
+        return sharedResponse(request, 1);
+    });
+    configureVariants(f, ['red', 'blue']);
+    const rules = f.loader.load('Excel画布/平台规则全局状态.ts');
+    await rules.globalPlatformRules.initialize({
+        getItem: () => JSON.stringify({version: 1, rules: {Wildberries: '主图1张。'}}),
+    });
+    f.parameter.metadata.productPlatform = 'Wildberries';
+    await f.run({batched:true});
+    const saved = f.snapshots.find(snapshot => snapshot.nodes.find(node => node.id === 'parameter')
+        .metadata.gatewayGenerationReceipts?.some(receipt => receipt.taskId === 'task-1'));
+    const metadata = structuredClone(saved.nodes.find(node => node.id === 'parameter').metadata);
+    delete metadata.productPlanningCandidate;
+    const resumed = fixture(request => {
+        if (request.scope.slotId !== 'product-image-plan-outline') return sharedResponse(request, 1);
+        assert.equal(request.previous.taskId, 'task-1');
+        assert.equal(request.recoverOnly, true);
+        assert.equal(request.messages[1].content.length, 0);
+        return outline;
+    });
+    await resumed.loader.load('Excel画布/平台规则全局状态.ts').globalPlatformRules.initialize({
+        getItem: () => JSON.stringify({version: 1, rules: {Wildberries: '主图1张。'}}),
+    });
+    resumed.parameter.metadata = metadata;
+    await resumed.run({batched:true});
+    assert.equal(resumed.operations.length, 1);
+    assert.equal(resumed.requests.filter(request => request.scope.slotId === 'product-image-plan-outline').length, 1);
+});
+
 test('17张图和6个变体：九组并行，一次点击组装102份；断线原任务续跑，仅特殊图重写', {timeout:10000}, async () => {
     const ids = ['item-a', 'item-b', 'item-c', 'item-d', 'item-e', 'item-f'];
     const rewrite = {key:'plan-0',variantId:'item-f'};
@@ -189,6 +275,7 @@ test('一组结果不明时其余组照常保存，继续策划只取未完成�
     await assert.rejects(f.run({batched:true}), /上游结果未核实/);
     assert.equal(f.requests.length,5);
     assert.equal(f.operations.length,0);
+    assert.equal(f.parameter.metadata.productPlanningTask.unconfirmedTaskId,stalledTask);
     const recovery = f.loader.load('Excel画布/商品策划恢复入口.ts').productPlanningRecovery;
     assert.deepEqual(recovery(f.parameter).progress,{total:18,completed:12,base:{total:3,completed:3}});
     resuming = true;
@@ -471,6 +558,32 @@ test('不能确认上游是否已完成时，不自动提交新批次', async ()
     assert.equal(f.requests.length, 2);
     assert.equal(f.operations.length, 0);
     assert.equal(f.phases.includes('reconnecting'), false);
+});
+
+test('只有用户确认过的无结果提纲可以重新提交', async () => {
+    let previousId;
+    const f = fixture([batchOutline(3),batchPatch(0,3)], {
+        beforeRequest(_index, request) {
+            if (!request.previous || request.scope.slotId !== 'product-image-plan-outline') return;
+            const unknown = {id:previousId,reason:'upstream_result_missing'};
+            assert.equal(request.canRetryFailure(unknown,false),false);
+            if (!request.canRetryFailure(unknown,true))
+                throw Object.assign(Error('上游结果未核实'),{code:'generation_result_unknown'});
+            assert.equal(request.canRetryFailure({...unknown,id:'other-task'},true),false);
+        },
+        beforeApply(index, _request, _current, id) {
+            if (index !== 0) return;
+            previousId = id;
+            throw Object.assign(Error('上游结果未核实'),{code:'generation_result_unknown'});
+        },
+    });
+    await assert.rejects(f.run({batched:true}), {code:'generation_result_unknown'});
+    await assert.rejects(f.run({batched:true,confirmedRetryTaskId:'other-task'}), {code:'generation_result_unknown'});
+    assert.equal(f.parameter.metadata.productPlanningTask.unconfirmedTaskId,previousId);
+    assert.equal(f.operations.length,0);
+    await f.run({batched:true,confirmedRetryTaskId:previousId});
+    assert.equal(f.operations.length,1);
+    assert.equal(f.parameter.metadata.productImagePlan.imageCount,3);
 });
 
 test('上游明确限流时自动补跑当前批，不重跑提纲', async () => {
@@ -923,6 +1036,48 @@ test('旧source无收据时仅消费旧结果保存收据，不应用旧卡片�
     assert.deepEqual(f.requests.map(request => request.retry), [false, true]);
     assert.equal(f.operations.length, 1);
     assert.doesNotMatch(f.prompts[0].metadata.productImagePrompt.prompt.chinese, /旧资料的返回/);
+});
+
+test('分批策划资料变化时保留原卡，明确重开后若断线仍可继续新任务', async () => {
+    const outlineSlot = 'product-image-plan-outline';
+    let replacementId;
+    const f = fixture([batchOutline(3), batchPatch(0,3)], {
+        beforeApply(index, _request, current, taskId) {
+            assert.equal(current.operations.length, 0);
+            if (index === 1) {
+                replacementId = taskId;
+                throw Object.assign(Error('连接中断'), {code: 'generation_result_unknown'});
+            }
+        },
+        resumeTask(index, request) {
+            if (index === 2 && request.scope.slotId === outlineSlot) {
+                assert.equal(request.previous.taskId, replacementId);
+                return replacementId;
+            }
+        },
+    });
+    const checkpoint = {slotId: outlineSlot, taskId: 'old-task', requestKey: 'old-source',
+        response: '旧资料的提纲', batches: {total: 3, completed: 0}};
+    Object.assign(f.parameter.metadata, {
+        gatewayGenerationTasks: [{slotId: outlineSlot, taskId: 'old-task'}],
+        productPlanningTaskSources: {[outlineSlot]: 'old-source'},
+        productPlanningCandidate: checkpoint,
+    });
+    await assert.rejects(f.run({batched: true}), {code: 'product_planning_source_changed'});
+    assert.equal(f.parameter.metadata.productPlanningTask.failureCode, 'product_planning_source_changed');
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.operations.length, 0);
+
+    await assert.rejects(f.run({batched: true, restartWithCurrentSource: true}), /连接中断/);
+    assert.equal(f.requests[0].retry, false);
+    assert.equal(f.requests[0].previous.taskId, 'old-task');
+    assert.equal(f.requests[1].retry, true);
+    assert.deepEqual(f.parameter.metadata.productPlanningCandidate, checkpoint);
+
+    await f.run({batched: true});
+    assert.equal(f.parameter.metadata.productPlanningTask.status, 'success');
+    assert.equal(f.operations.length, 1);
+    assert.equal(f.parameter.metadata.productImagePlan.imageCount, 3);
 });
 
 test('旧source恢复仅终态失败或取消可转入新请求，其他错误及恢复收据保存失败均不重发', async () => {

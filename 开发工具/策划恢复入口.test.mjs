@@ -43,11 +43,20 @@ test('重新打开卡片即可区分继续保存、查询原任务、继续修�
 });
 test('真实策划按钮将恢复入口绑定仅恢复意图，普通策划与继续修正分别明确执行', async () => {
     const jsx = (type, props) => ({ type, props }), calls = [];
-    let automatic;
+    let automatic, queryResult = { state: 'completed' }, confirmRetry = false;
+    const queried = [];
     const ui = variantModules({
         react: { useState: value => [value, () => {}], useRef: current => ({ current }), useEffect() {} },
         'react/jsx-runtime': { jsx, jsxs: jsx },
         'lucide-react': { LoaderCircle: 'Spinner', Sparkles: 'Sparkles', RotateCcw: 'Retry', X: 'X' },
+        antd: { App: { useApp: () => ({ modal: { confirm(options) {
+            queueMicrotask(confirmRetry ? options.onOk : options.onCancel);
+            return { destroy() {} };
+        } } }) } },
+        '../画布生成/原画布文本调用': { queryCanvasTextTask: async (_owner, previous) => {
+            queried.push(previous.taskId);
+            return queryResult;
+        } },
         './商品提示词画布': {}, '../主题/苹果交互按钮': { AppleActionButton: 'Button' },
         '../主题/任务阶段反馈': { TextTaskStatus: 'Status' }, './商品待确认编辑': {},
         './商品策划流式预览': { useProductPlanningText: () => '' }, './图片引用标签': {},
@@ -77,7 +86,7 @@ test('真实策划按钮将恢复入口绑定仅恢复意图，普通策划与�
         }
         await new Promise(done => setImmediate(done));
         const { onRepairProgress, ...intent } = calls.at(-1)[4];
-        assert.deepEqual(intent, { batched: true, recoverOnly, repairOnly });
+        assert.deepEqual(intent, { batched: true, recoverOnly, repairOnly, restartWithCurrentSource: false, confirmedRetryTaskId: undefined });
         assert.equal(typeof onRepairProgress, 'function');
         assert.equal(calls.at(-1)[0], ctx);
     }
@@ -90,4 +99,20 @@ test('真实策划按钮将恢复入口绑定仅恢复意图，普通策划与�
     assert.deepEqual(progress[0].props.children, ['底稿 ',5,' / ',17]);
     assert.deepEqual(progress[1].props.children, ['变体正文',' ',0,' / ',102]);
     assert.equal(progress[2].props.max,102);
+    assert.deepEqual(queried, [task.taskId]);
+
+    queryResult = { state: 'failed', reason: 'upstream_result_missing' };
+    const batch = { ...task, slotId: 'product-image-plan-batch' };
+    const interrupted = { node: node({ gatewayGenerationTasks: [batch] }), getNode: () => interrupted.node };
+    const clickRetry = async () => {
+        ui.ProductPlanningButton({ ctx: interrupted, productId: 'product' }).props.children[0].props.onClick();
+        await new Promise(done => setImmediate(done));
+    };
+    const callCount = calls.length;
+    await clickRetry();
+    assert.equal(calls.length, callCount);
+    confirmRetry = true;
+    await clickRetry();
+    assert.equal(calls.length, callCount + 1);
+    assert.equal(calls.at(-1)[4].confirmedRetryTaskId, task.taskId);
 });

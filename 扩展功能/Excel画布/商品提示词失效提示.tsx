@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { App, message as messageApi } from "antd";
-import { RotateCcw } from "lucide-react";
+import { ChevronDown, ChevronUp, RotateCcw } from "lucide-react";
 import type { CanvasConnection, CanvasNodeData } from "@/types/canvas";
 import type { CanvasAgentOp } from "@/lib/canvas/canvas-agent-ops";
 import { imageToDataUrl } from "@/services/image-storage";
@@ -14,8 +14,12 @@ import { createPromptWarningMotion, registerProductPromptWarning } from "./商�
 type WarningProps = { projectId: string; active: boolean; nodes: CanvasNodeData[]; connections: CanvasConnection[];
     getNodes(): CanvasNodeData[]; applyOps(ops: CanvasAgentOp[]): unknown };
 
-function WarningContent({ text, restore, messageKey, promptIds }: { text: string; restore(): Promise<void>; messageKey: string; promptIds: string[] }) {
+function WarningContent({ title, reasons, restore, messageKey, promptIds }: {
+    title: string; reasons: string[]; restore(): Promise<void>; messageKey: string; promptIds: string[];
+}) {
     const [busy, setBusy] = useState(false);
+    const [expanded, setExpanded] = useState(false);
+    const detailsId = useId();
     const content = useRef<HTMLDivElement | null>(null);
     useLayoutEffect(() => {
         const element = content.current?.closest<HTMLElement>(".ant-message-notice") || content.current;
@@ -29,12 +33,25 @@ function WarningContent({ text, restore, messageKey, promptIds }: { text: string
         // 提示退出动画结束、内容实际卸载后再释放，避免普通提示撞上正在淡出的框。
         return () => { unregister(); motion.dispose(); observer.disconnect(); reserved.release(); };
     }, [messageKey, promptIds]);
-    return <div ref={content} data-product-prompt-warning className="flex max-w-[calc(100vw-96px)] items-center gap-4 text-left">
-        <span className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</span>
-        <button type="button" disabled={busy} onClick={async () => { if (busy) return; setBusy(true); try { await restore(); } finally { setBusy(false); } }}
-            className="inline-flex shrink-0 items-center gap-1 rounded border border-current/20 px-2 py-1 text-xs hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/10">
-            <RotateCcw aria-hidden className={`size-3.5 ${busy ? "animate-spin motion-reduce:animate-none" : ""}`} />一键恢复
-        </button>
+    return <div ref={content} data-product-prompt-warning className="w-[min(36rem,calc(100vw-96px))] min-w-0 text-left">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            <span className="line-clamp-2 min-w-0 flex-[1_1_12rem] [overflow-wrap:anywhere]" title={title}>{title}</span>
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+                <button type="button" aria-expanded={expanded} aria-controls={detailsId} onClick={() => setExpanded(value => !value)}
+                    className="inline-flex items-center gap-1 rounded border border-current/20 px-2 py-1 text-xs hover:bg-black/5 dark:hover:bg-white/10">
+                    {expanded ? <ChevronUp aria-hidden className="size-3.5" /> : <ChevronDown aria-hidden className="size-3.5" />}
+                    {expanded ? "收起详情" : "展开详情"}
+                </button>
+                <button type="button" disabled={busy} onClick={async () => { if (busy) return; setBusy(true); try { await restore(); } finally { setBusy(false); } }}
+                    className="inline-flex items-center gap-1 rounded border border-current/20 px-2 py-1 text-xs hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/10">
+                    <RotateCcw aria-hidden className={`size-3.5 ${busy ? "animate-spin motion-reduce:animate-none" : ""}`} />一键恢复
+                </button>
+            </div>
+        </div>
+        <div id={detailsId} hidden={!expanded} tabIndex={0} role="region" aria-label="提示词失效原因"
+            className="mt-2 max-h-[min(12rem,25vh)] overflow-y-auto overscroll-contain whitespace-pre-wrap border-t border-current/15 pt-2 [overflow-wrap:anywhere]">
+            {expanded ? reasons.join("\n") : null}
+        </div>
     </div>;
 }
 
@@ -67,8 +84,8 @@ export function ProductPromptWarnings(props: WarningProps) {
                 if (!result.persisted) throw Error("参数已恢复，但保存尚未确认，请检查画布保存状态。");
             } catch (error) { message.error(error instanceof Error ? error.message : "恢复未完成，请重试。"); }
         };
-        persistent.open({ key, type: "error", duration: 0, content: <WarningContent messageKey={key} promptIds={ids} text={`${title}：${reasons.join("\n")}`} restore={restore} /> });
+        persistent.open({ key, type: "error", duration: 0, content: <WarningContent key={serialized} messageKey={key} promptIds={ids} title={title} reasons={reasons} restore={restore} /> });
         return () => { persistent.destroy(key); };
-    }, [groups, key, message, persistent, props.active]);
+    }, [groups, key, message, persistent, props.active, serialized]);
     return holder;
 }

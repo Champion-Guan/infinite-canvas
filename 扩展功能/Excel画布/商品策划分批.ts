@@ -1,4 +1,5 @@
 import { normalizeProductPlanImageKeys } from "./商品策划标识规则";
+import { assignedVariantMainImages, remapMainImageKeys } from "./商品策划任务规则";
 import { parseConfirmations, type Confirmation } from "./商品待确认规则";
 import { validateProductPlanPrompt, type ProductImageBrief } from "./商品提示词规则";
 
@@ -61,10 +62,12 @@ const segmentFields = ["segments", "designSegments"] as const;
 type SegmentField = typeof segmentFields[number];
 type VariantSlots = Record<SegmentField, number[]>;
 type PromptParts = Record<SegmentField, Segment[]> & {conditions?: unknown};
+type VariantMainBrief = Pick<ProductImageBrief, "name" | "buyerQuestion" | "evidence" | "composition" | "constraints" | "checks">
+    & {designDirection: string};
 type PlanImage = Pick<ProductImageBrief, "key" | "kind" | "name" | "buyerQuestion" | "evidence" | "composition" |
     "constraints" | "checks" | "delivery" | "confirmationImageIds"> & {
     designDirection: string; prompt?: unknown; variants: Record<string, unknown>;
-    variantSlots?: VariantSlots; rewriteVariantIds?: string[];
+    variantSlots?: VariantSlots; rewriteVariantIds?: string[]; variantMainBriefs?: Record<string, VariantMainBrief>;
 };
 type Outline = { images: PlanImage[]; confirmations?: unknown; shareVariantPrompts?: true; [key: string]: unknown };
 type Target = { key: string; variantId: string | null };
@@ -137,11 +140,24 @@ function plannedConfirmations(raw: Outline, existing: Confirmation[]) {
 }
 
 export function productPlanningOutline(text: string, validate: (text: string, variants: string[]) => unknown,
-    shareVariantPrompts = false, existing?: Confirmation[]) {
+    shareVariantPrompts = false, existing?: Confirmation[], singleMainVariants?: readonly {id: string; name: string}[]) {
     const raw = json(text) as Outline;
     if (!Array.isArray(raw?.images)) throw Error("策划首轮未返回图片方案。");
     if (existing) raw.confirmations = plannedConfirmations(raw, existing);
     normalizeProductPlanImageKeys(raw);
+    const assigned = shareVariantPrompts && singleMainVariants && assignedVariantMainImages(raw.images, singleMainVariants);
+    const primary = assigned ? assigned.keys().next().value : undefined;
+    let variantsForMain: PlanImage["variantMainBriefs"];
+    if (primary && assigned && [...assigned.keys()].every(image =>
+        JSON.stringify(image.confirmationImageIds ?? []) === JSON.stringify(primary.confirmationImageIds ?? []))) {
+        variantsForMain = Object.fromEntries([...assigned].map(([image, id]) => {
+            const {name, buyerQuestion, evidence, composition, designDirection, constraints, checks} = image;
+            return [id, {name, buyerQuestion, evidence, composition, designDirection, constraints, checks}];
+        }));
+        const keys = new Map([...assigned.keys()].map(image => [image.key, primary.key]));
+        if (Array.isArray(raw.confirmations)) raw.confirmations = remapMainImageKeys(raw.confirmations, keys);
+        raw.images = raw.images.filter(image => image === primary || !assigned.has(image));
+    }
     const pendingFacts = existing && Array.isArray(raw.pendingFacts)
         ? raw.pendingFacts.map((value: unknown) => value && typeof value === "object" && "question" in value
             && typeof value.question === "string" ? value.question : value)
@@ -150,8 +166,14 @@ export function productPlanningOutline(text: string, validate: (text: string, va
     const outline: Outline = { protocolVersion: "product-image-plan.v2", overview: raw.overview, style: raw.style,
         assumptions: raw.assumptions, pendingFacts, confirmations: raw.confirmations,
         ...(shareVariantPrompts ? {shareVariantPrompts: true} : {}),
-        images: raw.images.map(({key, kind, name, buyerQuestion, evidence, composition, designDirection, constraints, checks,
-            delivery, confirmationImageIds}) => {
+        images: raw.images.map(image => {
+            const {key, kind, name, buyerQuestion, evidence, composition, designDirection, constraints, checks, delivery, confirmationImageIds} = image;
+            if (image === primary && variantsForMain)
+                return {key, kind, name: "主图", buyerQuestion: "该款商品的实际外观是什么？",
+                    evidence: "各款使用自己的参考图和已确认商品资料。", composition: "完整展示当前款商品。",
+                    designDirection: "按各款实际外观和原定构图制作主图。", constraints: "保持实际销售款与随附配件。",
+                    checks: "核对参考图、款式和交付规格。", delivery, confirmationImageIds, variants: {},
+                    variantMainBriefs: variantsForMain, rewriteVariantIds: Object.keys(variantsForMain)};
             if (typeof designDirection !== "string" || !designDirection.trim()) throw Error("图片方案缺少设计说明，未写入画布。");
             return {key, kind, name, buyerQuestion, evidence, composition, designDirection, constraints, checks, delivery,
                 confirmationImageIds, variants: {}};
@@ -187,7 +209,10 @@ export function productPlanningBatch(snapshot: string, variantIds: string[], gro
     return { total, completed: total - pending.length + (outline.shareVariantPrompts ? bases.length : 0), mode, scope,
         style: outline.style, overview: outline.overview, confirmations,
         images: outline.images.filter(image => keys.has(image.key)).map(({prompt, variants: _variants, variantSlots,
-            rewriteVariantIds: _rewriteVariantIds, ...image}) => mode === "patch" ? {...image, prompt, variantSlots} : image),
+            rewriteVariantIds: _rewriteVariantIds, variantMainBriefs, ...image}) => mode === "patch" ? {...image, prompt, variantSlots}
+            : mode === "rewrite" && variantMainBriefs ? {...image, variantMainBriefs: Object.fromEntries(scope.flatMap(target =>
+                target.key === image.key && target.variantId && variantMainBriefs[target.variantId]
+                    ? [[target.variantId, variantMainBriefs[target.variantId]]] : []))} : image),
         merge(text: string) {
             const patch = json(text);
             if (!Array.isArray(patch?.prompts) || !patch.prompts.length || patch.prompts.length > scope.length) throw incomplete();

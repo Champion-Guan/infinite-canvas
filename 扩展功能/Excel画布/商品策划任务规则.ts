@@ -2,6 +2,61 @@ import { WILDBERRIES_IMAGE_COUNTS, WILDBERRIES_PLATFORM, productPlatformRules, u
 import type { ProductImagePlan } from "./商品提示词规则";
 import { productImageLanguageRequirement } from "./商品图片语言";
 
+export function customProductMainImageCount(metadata: ProductParameterMetadata) {
+    const scope = { ...metadata, productPlatform: metadata.productPlatform || WILDBERRIES_PLATFORM };
+    if (usesDefaultProductPlatformRules(scope)) return undefined;
+    return explicitProductMainImageCount(productPlatformRules(scope));
+}
+
+export function explicitProductMainImageCount(rules: string) {
+    // Free-form rules can contain ranges, limits, or several conflicting instructions.
+    // Only a standalone, unambiguous quantity is suitable for an exact check.
+    const clauses = rules.normalize("NFKC").split(/[(),，、;；。\n]/);
+    const counts = new Set<number>();
+    for (const clause of clauses) {
+        const match = clause.match(/^\s*主图\s*:?\s*(\d+|[零一二两三四五六七八九十])\s*张\s*$/);
+        if (!match) continue;
+        const digits = "零一二三四五六七八九十";
+        const count = match[1] === "两" ? 2 : digits.includes(match[1]) ? digits.indexOf(match[1]) : Number(match[1]);
+        if (Number.isSafeInteger(count)) counts.add(count);
+    }
+    return counts.size === 1 ? [...counts][0] : undefined;
+}
+
+export function assignedVariantMainImages<T extends {kind: string; name: string; delivery: unknown}>(
+    images: readonly T[], variants: readonly {id: string; name: string}[],
+) {
+    const mains = images.filter(image => image?.kind === "main");
+    if (mains.length < 2 || mains.length !== variants.length) return undefined;
+    const delivery = JSON.stringify(mains[0].delivery);
+    const assignments = new Map<T, string>();
+    for (const image of mains) {
+        if (typeof image.name !== "string" || JSON.stringify(image.delivery) !== delivery) return undefined;
+        const owners = variants.filter(variant => {
+            const name = variant.name.trim();
+            const title = image.name.trim();
+            if (!name) return false;
+            if (title.startsWith(name) && /^[\s|｜·:：-]*主图(?:$|[\s|｜·:：-])/.test(title.slice(name.length))) return true;
+            const afterMain = title.match(/^主图[\s|｜·:：-]+(.+)$/)?.[1];
+            return Boolean(afterMain?.startsWith(name) && /^(?:$|[\s|｜·:：-])/.test(afterMain.slice(name.length)));
+        });
+        if (owners.length !== 1) return undefined;
+        assignments.set(image, owners[0].id);
+    }
+    return new Set(assignments.values()).size === variants.length ? assignments : undefined;
+}
+
+export function remapMainImageKeys<T extends {imageKeys: string[]}>(fields: readonly T[], keys: ReadonlyMap<string, string>) {
+    return fields.map(field => ({ ...field, imageKeys: [...new Set(field.imageKeys.map(key => keys.get(key) ?? key))] }));
+}
+
+export function validateCustomProductMainImages(images: readonly {kind: string}[], expected: number | undefined) {
+    if (expected === undefined || !images.length) return;
+    const actual = images.filter(image => image.kind === "main").length;
+    if (actual !== expected)
+        throw Error(`本次平台规则要求每款 ${expected} 张主图，方案会为每款生成 ${actual} 张。请按每款的主图张数重新策划；原有卡片已保留。`);
+}
+
 // 渠道约定只在本次任务中传入，不进入通用角色。
 export function productPlanningRequirements(metadata: ProductParameterMetadata) {
     const platform = metadata.productPlatform || WILDBERRIES_PLATFORM;
@@ -30,6 +85,7 @@ export function productPlanningRequirements(metadata: ProductParameterMetadata) 
 }
 
 export function validateProductPlanRequirements(plan: ProductImagePlan, metadata: ProductParameterMetadata) {
+    validateCustomProductMainImages(plan.images, customProductMainImageCount(metadata));
     if ((metadata.productPlatform || WILDBERRIES_PLATFORM) !== WILDBERRIES_PLATFORM
         || !usesDefaultProductPlatformRules({ ...metadata, productPlatform: metadata.productPlatform || WILDBERRIES_PLATFORM }) || !plan.images.length) return;
     if (!plan.images.some(image => image.kind === "main") || !plan.images.some(image => image.kind === "rich"))
@@ -44,6 +100,6 @@ export function validateProductPlanRequirements(plan: ProductImagePlan, metadata
     for (const image of plan.images) counts[image.kind]++;
     if (Object.entries(WILDBERRIES_IMAGE_COUNTS).some(([kind, count]) => counts[kind as keyof typeof counts] !== count)) {
         const { main, carousel, rich } = WILDBERRIES_IMAGE_COUNTS;
-        throw Error(`本次 Wildberries 图片数量不符合要求：主图${main}张、轮播图${carousel}张（共${main + carousel}张），另含富内容${rich}张，共${main + carousel + rich}张；原有卡片已保留，请重新策划。`);
+        throw Error(`本次 Wildberries 图片数量不符合要求：主图${main}张、轮播图${carousel}张（共${main + carousel}张），另含富内容${rich}张，共${main + carousel + rich}张；原有卡片已保留。模型返回主图${counts.main}张、轮播图${counts.carousel}张、富内容${counts.rich}张。`);
     }
 }

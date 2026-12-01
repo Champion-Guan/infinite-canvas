@@ -1,6 +1,7 @@
 import type { CanvasConnection, CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
 import type { CanvasAgentOp } from "@/lib/canvas/canvas-agent-ops";
-import { promptDocument, promptPair, type ProductPromptMetadata } from "./商品提示词规则";
+import { normalizedPlanningSnapshot, promptDocument, promptPair, type ProductPromptMetadata } from "./商品提示词规则";
+import { assignedVariantMainImages, explicitProductMainImageCount, remapMainImageKeys } from "./商品策划任务规则";
 import { placeCanvasNode } from "../画布布局/卡片自动避让";
 
 const editingVariants = new Map<string, string>();
@@ -39,32 +40,49 @@ export function productVariantConfigNode(node: CanvasNodeData | undefined, varia
 export function mergeProductVariantPrompts(parameter: CanvasNodeData, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
     const active = nodes.filter(node => promptDocument(node)?.parameterId === parameter.id
         && !(node.metadata as ProductPromptMetadata).productPromptRetired);
-    if (!active.some(node => promptDocument(node)?.variantId)) return null;
+    const mainCards = active.filter(node => promptDocument(node)?.kind === "main");
+    const plan = (parameter.metadata as ProductPromptMetadata)?.productImagePlan;
+    const fingerprint = plan?.source?.fingerprint;
+    const facts = normalizedPlanningSnapshot(fingerprint)?.[0];
+    const linkedImages = JSON.stringify(promptDocument(mainCards[0])?.confirmationImageIds ?? []);
+    const mainDocuments = mainCards.map(node => promptDocument(node)!);
+    const mainVariantIds = new Set(mainDocuments.flatMap(doc => Object.keys(doc.variants)));
+    const plannedVariants = Array.isArray(facts?.variants)
+        ? (facts.variants as Array<{id: string; name: string}>).filter(variant => mainVariantIds.has(variant.id)) : [];
+    const assigned = typeof facts?.channelRequirements === "string" && explicitProductMainImageCount(facts.channelRequirements) === 1
+        && mainCards.every(node => (node.metadata as ProductPromptMetadata).productPromptSourceFingerprint === fingerprint)
+        && mainDocuments.every(doc => !doc.variantId && JSON.stringify(doc.confirmationImageIds ?? []) === linkedImages)
+        ? assignedVariantMainImages(mainDocuments, plannedVariants) : undefined;
+    const mainOwners = assigned && [...assigned].every(([doc, id]) => Boolean(promptPair(doc, id))) ? assigned : undefined;
     const groups = new Map<string, CanvasNodeData[]>();
     for (const node of active) {
         const doc = promptDocument(node)!;
-        const key = JSON.stringify([doc.key, (node.metadata as ProductPromptMetadata).productPromptSourceFingerprint]);
+        const key = mainOwners?.has(doc) ? "assigned-main" : JSON.stringify([doc.key, (node.metadata as ProductPromptMetadata).productPromptSourceFingerprint]);
         groups.set(key, [...groups.get(key) || [], node]);
     }
     const remapped = new Map<string, string>(), replacements = new Map<string, CanvasNodeData>();
+    const mainKeys = new Map<string, string>();
     const allConfigs = nodes.filter(node => node.type === "config");
-    for (const group of groups.values()) {
-        if (!group.some(node => promptDocument(node)?.variantId)) continue;
+    for (const [key, group] of groups) {
+        const consolidateMain = key === "assigned-main";
+        if (!consolidateMain && !group.some(node => promptDocument(node)?.variantId)) continue;
         const configs = allConfigs.filter(node => group.some(prompt => prompt.id === (node.metadata as ProductPromptMetadata)?.productPromptConfigKey));
         const members = new Set([...group, ...configs].map(node => node.id));
         if (nodes.some(node => node.metadata?.status === "loading" && (members.has(node.id)
             || connections.some(edge => members.has(edge.fromNodeId) && edge.toNodeId === node.id)))) continue;
         const primary = group.find(node => !promptDocument(node)!.variantId) || group[0];
         const doc = promptDocument(primary)!;
-        const pairs = { ...(!doc.variantId ? doc.variants : {}) };
+        const pairs = { ...(!consolidateMain && !doc.variantId ? doc.variants : {}) };
         for (const node of group) {
             const source = promptDocument(node)!;
-            if (source.variantId) pairs[source.variantId] = promptPair(source, source.variantId)!;
+            const owner = mainOwners?.get(source) ?? source.variantId;
+            if (owner) pairs[owner] = promptPair(source, owner)!;
             else Object.assign(pairs, source.variants);
             remapped.set(node.id, primary.id);
+            if (consolidateMain) mainKeys.set(source.key, doc.key);
         }
         const { variantId: _variant, variantName: _name, planName, ...shared } = doc;
-        const title = planName || doc.name;
+        const title = consolidateMain ? "主图" : planName || doc.name;
         const config = configs.find(item => (item.metadata as ProductPromptMetadata).productPromptConfigKey === primary.id) || configs[0];
         replacements.set(primary.id, { ...primary, title, metadata: { ...primary.metadata,
             productImagePrompt: { ...shared, name: title, prompt: doc.prompt, variants: pairs },
@@ -77,7 +95,8 @@ export function mergeProductVariantPrompts(parameter: CanvasNodeData, nodes: Can
             const variants: VariantConfigs["variants"] = {};
             for (const old of configs) {
                 const owner = group.find(node => node.id === (old.metadata as ProductPromptMetadata).productPromptConfigKey);
-                const variant = owner && promptDocument(owner)?.variantId;
+                const source = owner && promptDocument(owner);
+                const variant = source && (mainOwners?.get(source) ?? source.variantId);
                 if (variant) variants[variant] = configSettings(old);
                 remapped.set(old.id, config.id);
             }
@@ -124,6 +143,8 @@ export function mergeProductVariantPrompts(parameter: CanvasNodeData, nodes: Can
         if (node.id === parameter.id) {
             const metadata = node.metadata as ProductPromptMetadata;
             return metadata.productImagePlan ? { ...node, metadata: { ...metadata, productImagePlan: { ...metadata.productImagePlan,
+                ...(mainKeys.size && metadata.productImagePlan.confirmations
+                    ? { confirmations: remapMainImageKeys(metadata.productImagePlan.confirmations, mainKeys) } : {}),
                 imageCount: next.filter(item => promptDocument(item)?.parameterId === parameter.id && !(item.metadata as ProductPromptMetadata).productPromptRetired).length } } } : node;
         }
         return positions.has(node.id) ? { ...node, position: positions.get(node.id)! } : node;

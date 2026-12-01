@@ -24,6 +24,16 @@ const fixtureNodes = [{ id: 'batch', title: '主图', type: 'image', metadata: {
         { id: 'failed', status: 'error', content: 'data:failed' }] } },
 { id: 'single', title: '详情页', type: 'image', metadata: { status: 'success', generationType: 'image', content: 'data:single' } }];
 const files = historyDownloadFiles(fixtureNodes);
+test('持久媒体只有本地索引时仍进入历史，失败槽位不进入可查看文件', () => {
+    const nodes = structuredClone(fixtureNodes);
+    nodes[0].metadata.images.forEach(image => { image.storageKey = image.id; image.content = ''; });
+    nodes[1].metadata.content = '';
+    nodes[1].metadata.storageKey = 'single-file';
+    assert.deepEqual(historyDownloadFiles(nodes).map(file => [file.imageId, file.storageKey, file.content]), [
+        ['a', 'a', ''], ['b', 'b', ''], [undefined, 'single-file', ''],
+    ]);
+});
+
 test('旧历史记录通过渠道ID显示当前保存的渠道名称', () => {
     const info = historyMediaInfo({ id: 'legacy', type: 'image', metadata: { channelId: 'saved-id', model: 'saved-id::model', images: [{ id: 'image', content: 'data:image', naturalWidth: 100, naturalHeight: 100 }] } }, [{ id: 'saved-id', name: '已保存渠道' }]);
     assert.equal(info.channel, '已保存渠道');
