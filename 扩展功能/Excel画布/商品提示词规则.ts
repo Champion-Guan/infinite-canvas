@@ -225,9 +225,14 @@ export function productPlanningChangeDetails(metadata: ProductVariantMetadata, p
         const original = display(before), latest = display(after);
         changes.push({ label, reason: `${field}已从“${original}”改为“${latest}”。请将${field}恢复为“${original}”，或重新使用“AI写提示词”更新原卡片。` });
     };
+    const sameImageEntries = (before: unknown[], after: unknown[]) =>
+        JSON.stringify(before.map(entry => JSON.stringify(entry)).sort()) ===
+        JSON.stringify(after.map(entry => JSON.stringify(entry)).sort());
     for (const key of new Set([...Object.keys(current[0]), ...Object.keys(old[0])])) {
         if (ignoreLanguage && key === "language") continue;
         if (JSON.stringify(current[0][key]) === JSON.stringify(old[0][key])) continue;
+        if (key === "images" && Array.isArray(old[0].images) && Array.isArray(current[0].images)
+            && sameImageEntries(old[0].images, current[0].images)) continue;
         if (key === "platform") {
             const platform = (value: unknown) => PRODUCT_PLATFORM_OPTIONS.find(option => option.value === value)?.label || display(value);
             changedValue("上架平台", "上架平台", platform(old[0][key]), platform(current[0][key]));
@@ -252,7 +257,7 @@ export function productPlanningChangeDetails(metadata: ProductVariantMetadata, p
             changes.push({ label: labels[key], reason: `变体${names}的资料或配图与策划时不同。请恢复这些变体的原资料和配图，或重新使用“AI写提示词”更新原卡片。` });
         } else changes.push({ label: labels[key] || "商品资料", reason: `${labels[key] || "商品资料"}与策划时不同，请恢复原设置，或重新使用“AI写提示词”更新原卡片。` });
     }
-    if (JSON.stringify(current[1]) !== JSON.stringify(old[1])) {
+    if (!sameImageEntries(old[1], current[1])) {
         const originals = (old[0].images as Array<{ name: string }> || []).map(image => `“${image.name}”`).join("、");
         changes.push({ label: "参考图", reason: `参考图文件已更改，策划时使用的是${originals || "原商品图片"}。请恢复原图片文件，或重新使用“AI写提示词”更新原卡片。` });
     }

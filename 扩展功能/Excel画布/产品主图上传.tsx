@@ -9,6 +9,9 @@ import { ParameterImageThumbnail } from "./参数图片预览";
 import { applyProductImageCutout, productMainImages, productMainImagesPatch, productImageSource, removeProductMainImagePatch, restoreProductMainImage,
     sameProductImageSource, type ProductImageMetadata, type ProductMainImage } from "./产品主图规则";
 
+const MAIN_IMAGE_ORDER_DRAG_TYPE = "application/x-guan-product-main-image-order";
+const KEYBOARD_MOVE: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -3, ArrowDown: 3 };
+
 export function ProductMainImageUploader({ ctx, productId }: { ctx: CanvasNodeContext; productId: string }) {
     const images = productMainImages(ctx.node.metadata as ProductImageMetadata);
     const input = useRef<HTMLInputElement>(null);
@@ -18,6 +21,9 @@ export function ProductMainImageUploader({ ctx, productId }: { ctx: CanvasNodeCo
     const uploading = useRef(false);
     const uploadQueue = useRef<File[]>([]);
     const dragDepth = useRef(0);
+    const reorderSource = useRef<string | null>(null);
+    const [reorderTarget, setReorderTarget] = useState<string | null>(null);
+    const [reorderStatus, setReorderStatus] = useState("");
     const flights = useRef(new Set<string>());
     const [dragging, setDragging] = useState(false);
     const [progress, setProgress] = useState("");
@@ -34,7 +40,27 @@ export function ProductMainImageUploader({ ctx, productId }: { ctx: CanvasNodeCo
     const updateImages = (change: (current: ProductMainImage[]) => ProductMainImage[]) => {
         const current = latest.current.getNode(ctx.node.id);
         if (!current) return;
-        latest.current.updateMetadata(productMainImagesPatch(change(productMainImages(current.metadata as ProductImageMetadata))));
+        const before = productMainImages(current.metadata as ProductImageMetadata);
+        const after = change(before);
+        if (after !== before) latest.current.updateMetadata(productMainImagesPatch(after));
+    };
+    const moveImage = (sourceId: string, targetId: string) => {
+        updateImages(current => {
+            const from = current.findIndex(image => image.id === sourceId);
+            const to = current.findIndex(image => image.id === targetId);
+            if (from < 0 || to < 0 || from === to) return current;
+            const reordered = [...current];
+            const [image] = reordered.splice(from, 1);
+            reordered.splice(to, 0, image);
+            setReorderStatus(`${image.name} 已移到第 ${to + 1} 张`);
+            return reordered;
+        });
+    };
+    const isReorder = (event: DragEvent<HTMLElement>) =>
+        event.dataTransfer.types.includes(MAIN_IMAGE_ORDER_DRAG_TYPE);
+    const endReorder = () => {
+        reorderSource.current = null;
+        setReorderTarget(null);
     };
     const upload = async (files: File[]) => {
         const signal = lifetime.current?.signal;
@@ -76,6 +102,11 @@ export function ProductMainImageUploader({ ctx, productId }: { ctx: CanvasNodeCo
     const acceptsDrop = (event: DragEvent<HTMLElement>) => Array.from(event.dataTransfer.types)
         .some(type => type === "Files" || type === ASSET_DRAG_TYPE);
     const drop = (event: DragEvent<HTMLElement>) => {
+        if (isReorder(event)) {
+            event.stopPropagation();
+            endReorder();
+            return;
+        }
         event.preventDefault();
         event.stopPropagation();
         dragDepth.current = 0;
@@ -138,6 +169,7 @@ export function ProductMainImageUploader({ ctx, productId }: { ctx: CanvasNodeCo
                 event.preventDefault();
                 event.stopPropagation();
                 event.dataTransfer.dropEffect = acceptsDrop(event) ? "copy" : "none";
+                if (isReorder(event)) setReorderTarget(null);
             }}
             onDragLeave={event => {
                 event.stopPropagation();
@@ -157,8 +189,43 @@ export function ProductMainImageUploader({ ctx, productId }: { ctx: CanvasNodeCo
                     const label = `${index + 1}：${image.name}`;
                     return (
                         <div key={image.id} className="group/product-image relative aspect-square min-w-0 overflow-hidden rounded-lg border"
+                            data-product-main-image={image.id}
+                            onDragOver={event => {
+                                if (!isReorder(event) || !reorderSource.current) return;
+                                event.preventDefault();
+                                event.stopPropagation();
+                                event.dataTransfer.dropEffect = "move";
+                                setReorderTarget(image.id === reorderSource.current ? null : image.id);
+                            }}
+                            onDrop={event => {
+                                const source = reorderSource.current;
+                                if (!source || !isReorder(event)) return;
+                                event.preventDefault();
+                                event.stopPropagation();
+                                endReorder();
+                                if (source === event.dataTransfer.getData(MAIN_IMAGE_ORDER_DRAG_TYPE)) moveImage(source, image.id);
+                            }}
                             style={{ borderColor: theme.node.stroke, background: theme.toolbar.itemHover }}>
-                            <ParameterImageThumbnail image={image} number={index + 1} name={`产品主图 ${label}`} className="block h-full min-h-0 w-full min-w-0" />
+                            <div className="size-full [&_img]:pointer-events-none" draggable={images.length > 1}
+                                onDragStart={event => {
+                                    if (images.length < 2) return;
+                                    event.stopPropagation();
+                                    reorderSource.current = image.id;
+                                    event.dataTransfer.setData(MAIN_IMAGE_ORDER_DRAG_TYPE, image.id);
+                                    event.dataTransfer.effectAllowed = "move";
+                                }}
+                                onDragEnd={endReorder}
+                                onKeyDown={event => {
+                                    const step = KEYBOARD_MOVE[event.key];
+                                    if (!event.altKey || !step) return;
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    const target = images[index + step];
+                                    if (target) moveImage(image.id, target.id);
+                                }}>
+                                <ParameterImageThumbnail image={image} number={index + 1} name={`产品主图 ${label}`} className="block h-full min-h-0 w-full min-w-0" />
+                            </div>
+                            {reorderTarget === image.id ? <div aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-lg ring-2 ring-inset ring-blue-500" /> : null}
                             <button type="button" aria-label={`移除产品主图 ${label}`} title="移除图片" disabled={pending}
                                 className="absolute right-1 top-1 grid size-5 place-items-center rounded-full bg-white/95 text-stone-900 opacity-0 shadow-sm transition-opacity group-hover/product-image:opacity-100 group-focus-within/product-image:opacity-100 disabled:cursor-wait motion-reduce:transition-none [@media(hover:none)]:opacity-100"
                                 onClick={() => {
@@ -185,7 +252,7 @@ export function ProductMainImageUploader({ ctx, productId }: { ctx: CanvasNodeCo
                     <span className="opacity-65">{dragging ? "松开添加" : progress ? "上传中…" : "上传图片"}</span>
                 </button>
             </div>
-            <div role="status" aria-live="polite" className={progress ? "text-[10px] opacity-60" : "sr-only"}>{progress}</div>
+            <div role="status" aria-live="polite" className={progress ? "text-[10px] opacity-60" : "sr-only"}>{progress || reorderStatus}</div>
             {error ? <div role="alert" className="whitespace-pre-line break-words text-[10px] text-red-600 dark:text-red-400">{error}</div> : null}
             <Modal title="移除背景？" open={confirmId !== null} onCancel={() => setConfirmId(null)} okText="移除背景" cancelText="取消"
                 onOk={() => { if (confirmId) void removeBackground(confirmId); }} destroyOnHidden>

@@ -1,0 +1,48 @@
+diff --git a/web/src/components/canvas/canvas-node-hover-toolbar.tsx b/web/src/components/canvas/canvas-node-hover-toolbar.tsx
+index 4ca8381..e5ac864 100644
+--- a/web/src/components/canvas/canvas-node-hover-toolbar.tsx
++++ b/web/src/components/canvas/canvas-node-hover-toolbar.tsx
+@@ -35,6 +35,7 @@ type CanvasNodeHoverToolbarProps = {
+     viewport: ViewportTransform;
+     onKeep: (nodeId: string) => void;
+     onLeave: () => void;
++    onOpenPanel: () => void;
+     onInfo: (node: CanvasNodeData) => void;
+     onDecreaseFont: (node: CanvasNodeData) => void;
+     onIncreaseFont: (node: CanvasNodeData) => void;
+@@ -78,6 +79,7 @@ export function CanvasNodeHoverToolbar({
+     viewport,
+     onKeep,
+     onLeave,
++    onOpenPanel,
+     onInfo,
+     onDecreaseFont,
+     onIncreaseFont,
+@@ -172,6 +174,7 @@ export function CanvasNodeHoverToolbar({
+     const imageTools = buildImageToolbarTools(node, { onUpload, onToggleFreeResize, onMaskEdit, onCrop, onSplit, onUpscale, onAngle, onViewImage, onCopyPrompt: copyImagePrompt, onReversePrompt });
+ 
+     function openImageToolSettings() {
++        onOpenPanel();
+         onKeep(activeNode.id);
+         setDraftImageToolIds(quickImageToolIds);
+         setDraftShowImageToolLabels(showImageToolLabels);
+@@ -248,14 +251,17 @@ export function CanvasNodeHoverToolbar({
+                         <ImageSuperMenu key={node.id} open={productActive && superMenuOpen} showLabel={showImageToolLabels}
+                             onOpenChange={open => {
+                                 setSuperMenuOpen(open);
+-                                if (open) onKeep(node.id);
+-                                else onLeave();
++                                if (open) {
++                                    onOpenPanel();
++                                    onKeep(node.id);
++                                } else onLeave();
+                             }}
+                             onGenerate={(action, value) => onSuperGenerate(node, action, value)} />
+                     ) : tool.id === "translatePrompt" && onTranslatePrompt ? (
+                         <Dropdown
+                             key={tool.id}
+                             trigger={["click"]}
++                            onOpenChange={open => { if (open) onOpenPanel(); }}
+                             menu={{
+                                 items: [
+                                     { key: "en", label: "翻译成英文" },

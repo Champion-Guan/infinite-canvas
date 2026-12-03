@@ -2329,7 +2329,7 @@
       "目标": "画布副本/web/src/扩展功能/Excel画布/产品主图上传.tsx",
       "原位置": "新增功能模块",
       "类型": "前端",
-      "SHA256": "d9e141cfa0f33455d0657f9c33a018cf2b99c238389c65afdc8ebe0811d21d31"
+      "SHA256": "d21ae8452bc4c72a828a54e7f2c543c379219c2bb43bbed8f5ec14f60339f389"
     },
     {
       "来源": "扩展功能/客户安装/Web压缩包读取.mjs",
@@ -3595,7 +3595,7 @@
       "目标": "画布副本/web/src/扩展功能/Excel画布/商品提示词规则.ts",
       "原位置": "新增商品视觉策划功能",
       "类型": "前端",
-      "SHA256": "8f03677b261f7551a43659230ecbf6123b64330926bd39f4927dacd0d9d97dc6"
+      "SHA256": "789eb4dff34c524fb1f6bfcadc2c716cb032f6a2377377df441dea7becb27bd0"
     },
     {
       "来源": "扩展功能/Excel画布/商品策划任务规则.ts",
@@ -11315,6 +11315,22 @@
       "SHA256": "b002e069354340593474e12cea09aa065ed1da590da530be9420216655eca2da",
       "前态SHA256": "93991350e95f453d8d5036fa654b1d776a52ea296ce65f687c0cd04fd4bad96b",
       "后态SHA256": "1e40cfb5865eca5077b28d6c71f3ac636c1d92c557ab4df2d531ba185ed29d52"
+    },
+    {
+      "文件": "上游适配/顶部工具面板收起卡片编辑框.patch",
+      "目标": "web/src/pages/canvas/project.tsx",
+      "职责": "顶部工具面板收起卡片编辑框",
+      "SHA256": "13beb09cea094ea9bafc5969c838957e396aa9fa2b00fbc78e9c34c767c81862",
+      "前态SHA256": "1e40cfb5865eca5077b28d6c71f3ac636c1d92c557ab4df2d531ba185ed29d52",
+      "后态SHA256": "4c718a6dc20e97ee2ab965510321339ea325a477de4eb5c1fc0769bc71f759b9"
+    },
+    {
+      "文件": "上游适配/顶部工具菜单收起卡片编辑框.patch",
+      "目标": "web/src/components/canvas/canvas-node-hover-toolbar.tsx",
+      "职责": "顶部工具菜单收起卡片编辑框",
+      "SHA256": "3bea24270d3987b1bb4cd8e1cffcb0c55c8ac772aab9911d627cfd57db1c2310",
+      "前态SHA256": "f7e34f556e867394fc5a2c25ac32c218736f742951b275a8fe6144db62ffe927",
+      "后态SHA256": "2d109767cefe9cfab63645bfcf3c5c77dd0bbe15c4324ae3d993f386a5207ca5"
     }
   ]
 }

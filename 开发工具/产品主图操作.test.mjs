@@ -80,6 +80,37 @@ test('旧单图无损读取；多图无张数限制；空列表不复活旧图�
     assert.equal(rules.productMainImagesPatch([]).productMainImageStorageKey, undefined);
 });
 
+test('拖拽后更新主图顺序和显示编号，保留原图与变体绑定', () => {
+    const third = { id: 'c', name: '背面.png', storageKey: 'image:back' };
+    const variant = { id: 'one', name: '红色', enabled: true, attributes: {}, imageIds: ['a'], primaryImageId: 'a' };
+    let node = { id: 'parameter', metadata: { ...rules.productMainImagesPatch([original, second, third]), productVariants: [variant] } };
+    const writes = [], ctx = { get node() { return node; }, theme: { node: {}, toolbar: {} }, getNode: () => node,
+        updateMetadata(patch) { writes.push(patch); node = { ...node, metadata: { ...node.metadata, ...patch } }; } };
+    const component = load('产品主图上传.tsx', {
+        react: { useRef: current => ({ current }), useState: value => [value, () => {}], useEffect() {} },
+        'react/jsx-runtime': { jsx, jsxs: jsx }, 'lucide-react': {}, './产品主图规则': rules,
+        '../素材/上传资产规则': assetRules, '@/stores/use-asset-store': { useAssetStore: emptyAssets },
+    });
+    const render = () => elements(component.ProductMainImageUploader({ ctx, productId: 'product' }));
+    const tree = render(), tiles = tree.filter(item => item.props['data-product-main-image']);
+    const data = new Map(), event = {
+        preventDefault() {}, stopPropagation() {},
+        dataTransfer: { get types() { return [...data.keys()]; }, setData: (key, value) => data.set(key, value), getData: key => data.get(key) },
+    };
+    const start = elements(tiles[0]).find(item => item.props.draggable).props.onDragStart;
+    start(event);
+    tiles[0].props.onDrop(event);
+    assert.equal(writes.length, 0);
+    start(event);
+    tiles[2].props.onDrop(event);
+    assert.equal(writes.length, 1);
+    assert.deepEqual(node.metadata.productMainImages, [second, third, original]);
+    assert.equal(node.metadata.productMainImageStorageKey, second.storageKey);
+    assert.equal(node.metadata.productVariants[0], variant);
+    assert.deepEqual(render().filter(item => item.type === 'ParameterImageThumbnail')
+        .map(item => [item.props.image.id, item.props.number]), [['b', 1], ['c', 2], ['a', 3]]);
+});
+
 test('去背景、还原、再次使用结果均保留原始尺寸及图片，互不影响其他主图', () => {
     const changed = rules.applyProductImageCutout(original, cutout);
     assert.equal(changed.storageKey, cutout.storageKey); assert.equal(changed.width, 1024);

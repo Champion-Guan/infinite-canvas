@@ -1,0 +1,49 @@
+diff --git a/web/src/pages/canvas/project.tsx b/web/src/pages/canvas/project.tsx
+index 34208c7..a3e44ea 100644
+--- a/web/src/pages/canvas/project.tsx
++++ b/web/src/pages/canvas/project.tsx
+@@ -3485,7 +3485,11 @@ function InfiniteCanvasPage() {
+                     extraTools={toolbarNode ? [...optimizationTool(toolbarNode), ...buildNodeToolbarItems(toolbarNode)] : undefined}
+                     onKeep={keepNodeToolbar}
+                     onLeave={hideNodeToolbar}
+-                    onInfo={(node) => setInfoNodeId(node.id)}
++                    onOpenPanel={() => setDialogNodeId(null)}
++                    onInfo={(node) => {
++                        setDialogNodeId(null);
++                        setInfoNodeId(node.id);
++                    }}
+                     onDecreaseFont={(node) => handleFontSizeChange(node.id, Math.max(10, (node.metadata?.fontSize || 14) - 2))}
+                     onIncreaseFont={(node) => handleFontSizeChange(node.id, Math.min(32, (node.metadata?.fontSize || 14) + 2))}
+                     onToggleDialog={(node) => setDialogNodeId((current) => (current === node.id ? null : node.id))}
+@@ -3494,11 +3498,26 @@ function InfiniteCanvasPage() {
+                     onDownload={downloadNodeImage}
+                     onSaveAsset={(node) => void saveNodeAsset(node)}
+                     onUseAsGlobalReference={useImageAsGlobalReference}
+-                    onMaskEdit={(node) => setMaskEditNodeId(node.id)}
+-                    onCrop={(node) => setCropNodeId(node.id)}
+-                    onSplit={(node) => setSplitNodeId(node.id)}
+-                    onUpscale={(node) => setUpscaleNodeId(node.id)}
+-                    onAngle={(node) => setAngleNodeId(node.id)}
++                    onMaskEdit={(node) => {
++                        setDialogNodeId(null);
++                        setMaskEditNodeId(node.id);
++                    }}
++                    onCrop={(node) => {
++                        setDialogNodeId(null);
++                        setCropNodeId(node.id);
++                    }}
++                    onSplit={(node) => {
++                        setDialogNodeId(null);
++                        setSplitNodeId(node.id);
++                    }}
++                    onUpscale={(node) => {
++                        setDialogNodeId(null);
++                        setUpscaleNodeId(node.id);
++                    }}
++                    onAngle={(node) => {
++                        setDialogNodeId(null);
++                        setAngleNodeId(node.id);
++                    }}
+                     onSuperGenerate={generateSuperImage}
+                     onViewImage={handleNodeViewImage}
+                     onReversePrompt={createImageReversePromptNodes}

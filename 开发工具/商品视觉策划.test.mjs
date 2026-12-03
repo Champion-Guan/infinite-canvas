@@ -513,6 +513,8 @@ test('刷新后的临时图片地址不使旧策划过期；文件、配图或�
     for (const image of fixture.parameter.metadata.productMainImages) image.url = `blob:http://localhost:3000/new-${image.id}`;
     const baseline = structuredClone(fixture.parameter.metadata);
     assert.equal(batch.planProductGenerationJobs(configs, fixture.nodes, fixture.connections, 'batch').length, 4);
+    fixture.parameter.metadata.productMainImages.reverse();
+    assert.equal(batch.planProductGenerationJobs(configs, fixture.nodes, fixture.connections, 'batch').length, 4);
     for (const [change, expected] of [
         [value => value.productBrief.dimensions = '改为新尺寸', /真实尺寸与参数/],
         [value => value.productSharedImageIds = [], /资料或配图/],
