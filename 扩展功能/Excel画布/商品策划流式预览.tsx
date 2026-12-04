@@ -2,17 +2,19 @@ import { useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, useSyn
 import { LoaderCircle } from "lucide-react";
 import type { CanvasNodeData } from "@/types/canvas";
 import { textPreviewSnapshot, subscribeTextPreview } from "../画布生成/文本临时显示.mjs";
-import { productPlanningPreviewText, readProductPlanningPreview } from "./商品策划预览规则";
+import { selectProductPlanningPreview, readProductPlanningPreview } from "./商品策划预览规则";
 import type { ProductVariantMetadata } from "./产品变体规则";
 import { imageReferenceCatalog, type ImageReferenceLabel } from "./图片引用标签规则";
 import { ImageReferenceText } from "./图片引用标签";
-import { PRODUCT_OUTLINE_SLOT } from "./商品策划分批";
-
-const noPreview = () => "";
-export function useProductPlanningText(node: CanvasNodeData) {
+const noPreview = () => null;
+function useProductPlanningPreview(node: CanvasNodeData) {
     const subscribe = useCallback((listener: () => void) => subscribeTextPreview(node.id, listener), [node.id]);
-    const read = useCallback(() => productPlanningPreviewText(node, textPreviewSnapshot(node.id)), [node]);
+    const read = useCallback(() => selectProductPlanningPreview(node, textPreviewSnapshot(node.id)), [node]);
     return useSyncExternalStore(subscribe, read, noPreview);
+}
+
+export function useProductPlanningText(node: CanvasNodeData) {
+    return useProductPlanningPreview(node)?.text || "";
 }
 
 function PromptPreview({ chinese, english, images }: { chinese: string; english: string; images: ImageReferenceLabel[] }) {
@@ -26,9 +28,8 @@ function PromptPreview({ chinese, english, images }: { chinese: string; english:
 }
 
 export function ProductPlanningStreamPreview({ node }: { node: CanvasNodeData }) {
-    const raw = useProductPlanningText(node);
-    const taskId = node.metadata?.gatewayGenerationTasks?.filter(item =>
-        item.slotId === "product-image-plan" || item.slotId === PRODUCT_OUTLINE_SLOT).at(-1)?.taskId;
+    const preview = useProductPlanningPreview(node);
+    const raw = preview?.text || "", taskId = preview?.taskId;
     const snapshot = useMemo(() => ({ nodeId: node.id, taskId, raw }), [node.id, taskId, raw]);
     const deferred = useDeferredValue(snapshot);
     const plan = useMemo(() => readProductPlanningPreview(

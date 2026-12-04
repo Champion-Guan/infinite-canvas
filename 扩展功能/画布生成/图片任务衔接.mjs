@@ -59,7 +59,7 @@ async function failureMessage(host, job, options) {
 }
 
 const slots = new Set();
-/** @param {{host: any, scope: {productId: string, nodeId: string, slotId: string}, prepare: Function, bind: Function, previous?: any, recordTask: Function, applyAndSave: Function, onSubmitted?: () => void, onProgress?: Function, signal?: AbortSignal, retry?: boolean, recoverOnly?: boolean, wait?: Function, retryWait?: Function, makeId?: Function, deferConfirm?: () => boolean, canRetryFailure?: (job: {id: string, reason?: string, result?: {status: number} | null}, replacing: boolean) => boolean}} options */
+/** @param {{host: any, scope: {productId: string, nodeId: string, slotId: string}, prepare: Function, bind: Function, previous?: any, recordTask: Function, applyAndSave: Function, onSubmitted?: () => void, onProgress?: Function, signal?: AbortSignal, retry?: boolean, recoverOnly?: boolean, wait?: Function, retryWait?: Function, makeId?: Function, deferConfirm?: () => boolean, canRetryFailure?: (job: {id: string, state: string, reason?: string, result?: {status: number} | null}, replacing: boolean) => boolean}} options */
 export async function runCanvasImageTask(options) {
   const key = JSON.stringify([options.scope?.productId, options.scope?.nodeId, options.scope?.slotId]);
   requireValue(!slots.has(key), 'generation_slot_busy', '该生成任务正在处理，请勿重复点击。', 409);
@@ -177,8 +177,9 @@ async function run({ host, scope, prepare, bind, previous, recordTask, applyAndS
     if (job.state === 'uncertain' && job.reason === 'result_save_unconfirmed')
       job = scoped(await host.retryResultSave(task.id), target, task.id);
     const resultUnknown = job.state === 'uncertain' || canRetryFailure && job.reason === 'upstream_result_missing';
-    if (job.state !== 'succeeded') requireValue(false, resultUnknown ? 'generation_result_unknown'
-      : job.state === 'failed' && canRetryFailure?.(job, false) ? 'generation_retryable_failure' : 'generation_failed',
+    const retryable = job.state === 'failed' && !recoverOnly && canRetryFailure?.(job, false);
+    if (job.state !== 'succeeded') requireValue(false, retryable ? 'generation_retryable_failure'
+      : resultUnknown ? 'generation_result_unknown' : 'generation_failed',
       resultUnknown ? '上游是否完成尚未确认，不能自动重试或重复计费。'
         : await failureMessage(host, job, { signal, retryWait }), job.result?.status || 409);
     if (signal?.aborted) throw new DOMException('已取消', 'AbortError');

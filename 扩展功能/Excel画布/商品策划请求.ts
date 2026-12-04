@@ -143,6 +143,12 @@ const stagedRetryCodes = new Set(["request_timeout", "generation_connection_unkn
 const retryableBatchFailure: NonNullable<Parameters<typeof requestCanvasText>[0]["canRetryFailure"]> = job =>
     job.reason === "interrupted_before_dispatch" || job.reason === "upstream_http_error" && job.result?.status === 429;
 
+function stagedRetryBackoff(error: unknown, attempts: number) {
+    const code = (error as { code?: string } | null)?.code || "";
+    if (!stagedRetryCodes.has(code) || code === "product_plan_batch_invalid" && attempts >= 2) return undefined;
+    return Math.min(30_000, 1000 * 2 ** Math.min(attempts, 5));
+}
+
 function planningRetryDelay(signal: AbortSignal, milliseconds: number) {
     signal.throwIfAborted();
     return new Promise<void>((resolve, reject) => {
@@ -241,6 +247,7 @@ export async function planProductImages(ctx: CanvasNodeContext, productId: strin
                 ? new Set([recovery.taskId, ...(ctx.getNode(ctx.node.id)?.metadata?.gatewayGenerationTasks || [])
                     .filter(task => isProductPlanningGroup(task.slotId)).map(task => task.taskId)]) : undefined;
             let retries = 0, completed = -1, checkpointId: string | undefined;
+            const automaticReplacementSlots = new Set<string>();
             const report = (progress: VariantRepairProgress) => {
                 const id = savedProductPlanningCandidate(ctx.getNode(ctx.node.id))?.taskId;
                 if (progress.completed > completed || id && checkpointId !== id) {
@@ -251,12 +258,15 @@ export async function planProductImages(ctx: CanvasNodeContext, productId: strin
             for (;;) {
                 try {
                     return await executeProductImagePlan(ctx, productId, signal, onPhase, options.recoverOnly === true, options.repairOnly === true,
-                        batched ? report : options.onRepairProgress, batched, explicitRetries, options.restartWithCurrentSource === true, options.confirmedRetryTaskId);
+                        batched ? report : options.onRepairProgress, batched, explicitRetries, options.restartWithCurrentSource === true,
+                        options.confirmedRetryTaskId, automaticReplacementSlots);
                 } catch (error) {
-                    if (!batched || !stagedRetryCodes.has((error as {code?: string} | null)?.code || "") || retries >= 2) throw error;
+                    const wait = batched ? stagedRetryBackoff(error, retries) : undefined;
+                    if (wait === undefined) throw error;
                     signal.throwIfAborted();
                     onPhase?.("reconnecting");
-                    await planningRetryDelay(signal, 1000 * 2 ** retries++);
+                    retries++;
+                    await planningRetryDelay(signal, wait);
                 }
             }
         }, productId);
@@ -272,7 +282,8 @@ export async function planProductImages(ctx: CanvasNodeContext, productId: strin
 
 async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string, signal: AbortSignal, onPhase?: (phase: TextTaskPhase) => void,
     recoverOnly = false, repairOnly = false, onRepairProgress?: (progress: VariantRepairProgress) => void, batched = false,
-    explicitlyRetriedTasks?: ReadonlySet<string>, restartWithCurrentSource = false, confirmedRetryTaskId?: string) {
+    explicitlyRetriedTasks?: ReadonlySet<string>, restartWithCurrentSource = false, confirmedRetryTaskId?: string,
+    automaticReplacementSlots = new Set<string>()) {
     const release = productCanvasResidency.acquire(productId);
     try {
     signal.throwIfAborted();
@@ -455,11 +466,17 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
             await settle(candidate);
         }
         const candidateTask = (slotId: string) => ctx.getNode(parameter.id)?.metadata?.gatewayGenerationTasks?.find(task => task.slotId === slotId);
-        const canRetryFailure: NonNullable<Parameters<typeof requestCanvasText>[0]["canRetryFailure"]> = (job, replacing) =>
-            retryableBatchFailure(job, replacing)
-            || Boolean(replacing && confirmedRetryTaskId === job.id && job.reason === "upstream_result_missing")
-            || Boolean(replacing && explicitlyRetriedTasks?.has(job.id)
+        const canRetryBatch = (slotId: string): NonNullable<Parameters<typeof requestCanvasText>[0]["canRetryFailure"]> => (job, replacing) => {
+            if (retryableBatchFailure(job, replacing)) return true;
+            if (job.reason === "upstream_result_missing") {
+                if (replacing && confirmedRetryTaskId === job.id) return true;
+                if (recoverOnly || job.state !== "failed" || automaticReplacementSlots.has(slotId)) return false;
+                if (replacing) automaticReplacementSlots.add(slotId);
+                return true;
+            }
+            return Boolean(replacing && explicitlyRetriedTasks?.has(job.id)
                 && job.reason === "upstream_http_error" && [400, 401, 403, 404, 413, 422].includes(job.result?.status || 0));
+        };
         const checkpointResult = (response: string, slotId: string, progress: VariantRepairProgress) => {
             const task = candidateTask(slotId);
             if (!task) throw Error("原批次任务身份已变化，未更新画布。");
@@ -477,7 +494,7 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
             let result: (VariantRepairProgress & {done: boolean}) | undefined;
             let invalid: unknown;
             await runSerial(() => request({ctx, productId, signal, slotId, assertCurrent, sourceKey: requestKey,
-                canRetryFailure, recoverOnly,
+                canRetryFailure: canRetryBatch(slotId), recoverOnly,
                 onPhase: value => onPhase?.(slotId === PRODUCT_BATCH_SLOT && value === "requesting" ? phase : value),
                 messages: [{role: "system", content: role}, {role: "user", content}],
                 apply: text => {
@@ -570,7 +587,7 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
                         let invalid = false;
                         await limit(async () => {
                             const {role, content, phase} = await batchRequest(batch);
-                            await request({ctx, productId, signal, slotId, assertCurrent, canRetryFailure, sourceKey: requestKey,
+                            await request({ctx, productId, signal, slotId, assertCurrent, canRetryFailure: canRetryBatch(slotId), sourceKey: requestKey,
                                 onPhase: value => onPhase?.(value === "requesting" ? phase : value),
                                 messages: [{role: "system", content: role}, {role: "user", content}],
                                 apply: text => {
@@ -586,10 +603,12 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
                         if (candidate?.batches) reportBatch(candidate.batches);
                         retries = 0;
                     } catch (error) {
-                        if (!stagedRetryCodes.has((error as {code?: string} | null)?.code || "") || retries >= 2) throw error;
+                        const wait = stagedRetryBackoff(error, retries);
+                        if (wait === undefined) throw error;
                         onPhase?.("reconnecting");
                         replaySaving = true;
-                        await planningRetryDelay(signal, 1000 * 2 ** retries++);
+                        retries++;
+                        await planningRetryDelay(signal, wait);
                     }
                 }
             }));

@@ -560,7 +560,35 @@ test('不能确认上游是否已完成时，不自动提交新批次', async ()
     assert.equal(f.phases.includes('reconnecting'), false);
 });
 
-test('只有用户确认过的无结果提纲可以重新提交', async () => {
+test('已结束但结果缺失的批次自动补跑，其他进度保留', async () => {
+    let previousId;
+    const f = fixture([batchOutline(3), batchPatch(0,3)], {
+        beforeRequest(index, request) {
+            if (index !== 2) return;
+            assert.equal(request.previous.taskId, previousId);
+            const missing = {id:previousId, state:'failed', reason:'upstream_result_missing'};
+            assert.equal(request.canRetryFailure({...missing, state:'uncertain'}, true), false);
+            assert.equal(request.canRetryFailure(missing, true), true);
+            assert.equal(request.canRetryFailure({...missing, id:'replacement-task'}, false), false);
+            assert.equal(request.canRetryFailure({...missing, id:'replacement-task'}, true), false);
+        },
+        beforeApply(index, request, _current, id) {
+            if (index !== 1) return;
+            previousId = id;
+            assert.equal(request.canRetryFailure({id, state:'failed', reason:'upstream_result_missing'}, false), true);
+            throw Object.assign(Error('结果缺失'), {code:'generation_retryable_failure'});
+        },
+    });
+    f.parameter.metadata.productImagePlan = undefined;
+    await f.run({batched:true});
+    assert.equal(f.requests.length, 3);
+    assert.equal(f.requests[1].scope.slotId, f.requests[2].scope.slotId);
+    assert.equal(f.operations.length, 1);
+    assert.ok(f.phases.includes('reconnecting'));
+    assert.equal(f.phases.at(-1), 'ready');
+});
+
+test('未确认状态的提纲仍需用户明确确认后才能重新提交', async () => {
     let previousId;
     const f = fixture([batchOutline(3),batchPatch(0,3)], {
         beforeRequest(_index, request) {

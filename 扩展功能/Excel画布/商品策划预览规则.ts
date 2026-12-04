@@ -1,6 +1,6 @@
 import { Allow, parse } from "partial-json";
 import type { CanvasNodeData } from "@/types/canvas";
-import { PRODUCT_OUTLINE_SLOT } from "./商品策划分批";
+import { isProductPlanningGroup, PRODUCT_BATCH_SLOT, PRODUCT_OUTLINE_SLOT } from "./商品策划分批";
 
 type PreviewField = { label: string; text: string };
 type PreviewPrompt = { chinese: string; english: string };
@@ -15,23 +15,32 @@ const record = (value: unknown): Record<string, unknown> =>
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 const fields = (value: Record<string, unknown>, definitions: [string, string][]): PreviewField[] =>
     definitions.flatMap(([key, label]) => text(value[key]) ? [{ label, text: text(value[key]) }] : []);
+const segments = (value: unknown) => (Array.isArray(value) ? value : Object.values(record(value))).map(record);
 function prompt(value: unknown): PreviewPrompt {
-    const source = record(value), segments = list(source.segments).map(record), design = list(source.designSegments).map(record);
+    const source = record(value), body = segments(source.segments), design = segments(source.designSegments);
     return {
-        chinese: [text(source.chinese) || segments.map(item => text(item.chinese)).join(""),
+        chinese: [text(source.chinese) || body.map(item => text(item.chinese)).join(""),
             design.map(item => text(item.chinese)).join("")].filter(Boolean).join("\n\n"),
-        english: [text(source.english) || segments.map(item => text(item.english)).join(""),
+        english: [text(source.english) || body.map(item => text(item.english)).join(""),
             design.map(item => text(item.english)).join("")].filter(Boolean).join("\n\n"),
     };
 }
 
-export function productPlanningPreviewText(node: CanvasNodeData, previews: ReadonlyMap<string, {
-    slotId: string; text: string;
-}> | null): string {
-    const task = node.metadata?.gatewayGenerationTasks?.filter(item =>
-        item.slotId === "product-image-plan" || item.slotId === PRODUCT_OUTLINE_SLOT).at(-1);
-    const preview = task && previews?.get(task.taskId);
-    return preview?.slotId === task?.slotId ? preview?.text || "" : "";
+type PlanningPreviewEntry = { taskId: string; slotId: string; text: string };
+
+export function selectProductPlanningPreview(
+    node: CanvasNodeData, previews: ReadonlyMap<string, PlanningPreviewEntry> | null,
+): PlanningPreviewEntry | null {
+    if (!previews?.size) return null;
+    const tasks = node.metadata?.gatewayGenerationTasks || [];
+    for (let index = tasks.length - 1; index >= 0; index--) {
+        const { slotId, taskId } = tasks[index];
+        if (slotId !== "product-image-plan" && slotId !== PRODUCT_OUTLINE_SLOT && slotId !== PRODUCT_BATCH_SLOT
+            && !isProductPlanningGroup(slotId)) continue;
+        const preview = previews.get(taskId);
+        if (preview?.slotId === slotId && preview.text) return preview;
+    }
+    return null;
 }
 
 // Partial JSON is display-only. Final validation and canvas writes stay in 商品策划请求.
@@ -65,5 +74,15 @@ export function readProductPlanningPreview(raw: string): ProductPlanningPreview 
             variants: Object.entries(record(image.variants)).map(([id, value]) => ({ id, prompt: prompt(value) })),
         };
     }).filter(image => image.name || image.kind || image.fields.length || image.prompt.chinese || image.variants.length);
-    return { overview, images };
+    const batchImages = list(value.prompts).map(record).flatMap(entry => {
+        const content = prompt(entry.prompt ?? entry.patch);
+        if (!content.chinese && !content.english) return [];
+        const id = text(entry.variantId);
+        return [{
+            name: text(entry.key), kind: "", fields: [],
+            prompt: id ? { chinese: "", english: "" } : content,
+            variants: id ? [{ id, prompt: content }] : [],
+        }];
+    });
+    return { overview, images: [...images, ...batchImages] };
 }

@@ -64,6 +64,8 @@ test('Unicode转义和反斜杠切片不显示JSON语法；畸形类型不会成
     const safe = rules.readProductPlanningPreview('{"overview":{"buyers":"<img src=x onerror=alert(1)>"}}');
     assert.equal(safe.overview[0].text, '<img src=x onerror=alert(1)>', '正文交给React文本节点转义');
 });
+const previewText = (node, streams) => rules.selectProductPlanningPreview(node, streams)?.text || '';
+
 test('只显示原节点当前策划任务，忽略翻译、优化和过期任务；取消或完成清除预览', () => {
     const node = { id: 'planning-test', metadata: { gatewayGenerationTasks: [{ taskId: 'current', slotId: 'product-image-plan' }] } };
     const before = structuredClone(node);
@@ -72,15 +74,15 @@ test('只显示原节点当前策划任务，忽略翻译、优化和过期任�
             ['old', 'product-image-plan', '旧策划'], ['current', 'product-prompt-translation:base', '翻译'],
         ]) {
             previews.publishTextPreview({ nodeId: node.id, taskId, slotId, text });
-            assert.equal(rules.productPlanningPreviewText(node, previews.textPreviewSnapshot(node.id)), '');
+            assert.equal(previewText(node, previews.textPreviewSnapshot(node.id)), '');
         }
         previews.publishTextPreview({ nodeId: node.id, taskId: 'current', slotId: 'product-image-plan', text: wire });
-        assert.equal(rules.productPlanningPreviewText(node, previews.textPreviewSnapshot(node.id)), wire);
-        assert.equal(rules.productPlanningPreviewText({ id: 'other' }, previews.textPreviewSnapshot(node.id)), '');
-        assert.equal(rules.productPlanningPreviewText(node, previews.textPreviewSnapshot('other')), '');
+        assert.equal(previewText(node, previews.textPreviewSnapshot(node.id)), wire);
+        assert.equal(previewText({ id: 'other' }, previews.textPreviewSnapshot(node.id)), '');
+        assert.equal(previewText(node, previews.textPreviewSnapshot('other')), '');
         assert.deepEqual(node, before);
         previews.clearTextPreview(node.id, 'current');
-        assert.equal(rules.productPlanningPreviewText(node, previews.textPreviewSnapshot(node.id)), '');
+        assert.equal(previewText(node, previews.textPreviewSnapshot(node.id)), '');
     } finally { previews.clearTextPreview(node.id, 'old'); previews.clearTextPreview(node.id, 'current'); }
 });
 
@@ -91,8 +93,25 @@ test('首轮策划预览显示设计方向，无需等待正文批次', () => {
     ]}};
     const text = '{"images":[{"name":"主视觉","designDirection":"双层票券、保留四边"}]}';
     const streams = new Map([['outline',{slotId: stages.PRODUCT_OUTLINE_SLOT, text}]]);
-    assert.equal(rules.productPlanningPreviewText(node, streams), text);
+    assert.equal(previewText(node, streams), text);
     assert.ok(rules.readProductPlanningPreview(text).images[0].fields.some(field => field.text === '双层票券、保留四边'));
+});
+
+test('继续策划时在批次结束前显示正文和并行组的变体差异', t => {
+    const ui = componentFixture(t);
+    const batch = { slotId: stages.PRODUCT_BATCH_SLOT, taskId: 'batch' };
+    const group = { slotId: 'product-image-plan-group:1', taskId: 'group' };
+    const node = { id: 'resumed-planning', metadata: {
+        gatewayGenerationTasks: [batch, group],
+        productVariants: [{ id: 'gold', name: '金色' }],
+    } };
+    t.after(() => { for (const task of [batch, group]) previews.clearTextPreview(node.id, task.taskId); });
+    previews.publishTextPreview({ nodeId: node.id, ...batch, text: '{"prompts":[{"key":"主图","prompt":{"segments":[{"chinese":"补写底稿' });
+    assert.match(JSON.stringify(ui.ProductPlanningStreamPreview({ node })), /补写底稿/);
+    previews.publishTextPreview({ nodeId: node.id, ...group, text: '{"prompts":[{"key":"主图","variantId":"gold","patch":{"segments":{"0":{"chinese":"金色变体正文' });
+    assert.match(JSON.stringify(ui.ProductPlanningStreamPreview({ node })), /金色变体正文/);
+    previews.clearTextPreview(node.id, group.taskId);
+    assert.match(JSON.stringify(ui.ProductPlanningStreamPreview({ node })), /补写底稿/);
 });
 
 function componentFixture(t, defer = value => value) {
