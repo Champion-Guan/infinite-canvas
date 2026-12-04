@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { transformWithEsbuild } from '../.运行/3100源/画布副本/web/node_modules/vite/dist/node/index.js';
+import { backgroundDeviceSlots } from '../扩展功能/安全与批量/前台活动.mjs';
 
 test('后台线程按核心数量并行复用，失败降级后继续处理，空闲线程可释放', async () => {
     const source = readFileSync('扩展功能/媒体交付/缩略图后台生成.ts', 'utf8');
@@ -16,8 +17,14 @@ test('后台线程按核心数量并行复用，失败降级后继续处理，�
     }
     const module = { exports: {} };
     let timerId = 0;
-    new Function('module', 'exports', 'Worker', 'OffscreenCanvas', 'navigator', 'setTimeout', 'clearTimeout', code)(
-        module, module.exports, Worker, class {}, { hardwareConcurrency: 8 },
+    let busy = true, resume;
+    const activity = {
+        foregroundActivity: { observe() {}, busyFor: () => busy ? 250 : 0 },
+        waitForForegroundIdle: () => busy ? new Promise(resolve => { resume = resolve; }) : undefined,
+        backgroundDeviceSlots: maximum => backgroundDeviceSlots(maximum, { hardwareConcurrency: 8 }),
+    };
+    new Function('module', 'exports', 'Worker', 'OffscreenCanvas', 'require', 'setTimeout', 'clearTimeout', code)(
+        module, module.exports, Worker, class {}, () => activity,
         callback => { timers.set(++timerId, callback); return timerId; }, id => timers.delete(id));
     const { createImageThumbnailInBackground: make, imagePreviewParallelism } = module.exports;
     assert.equal(imagePreviewParallelism(), 4);
@@ -25,6 +32,8 @@ test('后台线程按核心数量并行复用，失败降级后继续处理，�
     const jobs = Array.from({ length: 6 }, () => make(new Blob(['original']), async () => {
         fallbacks++; return new Blob(['fallback']);
     }));
+    assert.equal(workers.length, 0);
+    busy = false; resume(); await Promise.resolve();
     assert.equal(workers.length, 4);
     workers[0].onmessage({ data: { error: 'decode failure' } });
     assert.equal(workers[0].terminated, true);

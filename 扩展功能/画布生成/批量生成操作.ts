@@ -21,6 +21,68 @@ import { ensureModelConfigured } from "../产品配置/模型配置门禁";
 import { pulseProductPromptWarning } from "../Excel画布/商品提示词阻止反馈";
 import { buildProductGenerationContext } from "./商品提示词生成";
 import { assertImageReferenceLimit, imageGenerationReferences } from "./参考图数量限制";
+import { foregroundActivity } from "../安全与批量/前台活动.mjs";
+
+export function batchImageCapacity(device: { hardwareConcurrency?: number; deviceMemory?: number } = {}) {
+    const cores = device.hardwareConcurrency || 4;
+    const memory = device.deviceMemory;
+    const ceiling = Math.max(2, Math.min(16, Math.floor(cores * 1.5), memory ? Math.floor(memory * 2) : 12));
+    const initial = Math.min(ceiling, Math.max(2, Math.min(6, Math.floor(cores / 2) + 2)));
+    return { initial, ceiling };
+}
+
+export function runAdaptiveImageBatch<T>(
+    jobs: readonly T[], run: (job: T) => Promise<void>, { initial, ceiling }: ReturnType<typeof batchImageCapacity>,
+    timing: { now(): number; schedule(callback: () => void, delay?: number): unknown; busyFor?(): number } = {
+        now: () => performance.now(),
+        schedule: (callback, delay = 16) => setTimeout(callback, delay),
+        busyFor: () => foregroundActivity.busyFor(),
+    },
+) {
+    return new Promise<void>((resolve, reject) => {
+        foregroundActivity.observe();
+        let cursor = 0, active = 0, limit = initial, healthy = 0, scheduled = false;
+        let failure: { reason: unknown } | undefined;
+        const advance = () => {
+            if (cursor === jobs.length) {
+                if (!active) failure ? reject(failure.reason) : resolve();
+                return;
+            }
+            if (scheduled || active >= limit) return;
+            scheduled = true;
+            const queuedAt = timing.now();
+            const foregroundDelay = timing.busyFor?.() || 0;
+            timing.schedule(() => {
+                scheduled = false;
+                if (timing.busyFor?.()) {
+                    healthy = 0;
+                    advance();
+                    return;
+                }
+                if (timing.now() - queuedAt - foregroundDelay > 48) {
+                    limit = Math.max(2, Math.floor(limit / 2));
+                    healthy = 0;
+                } else if (++healthy >= 8) {
+                    limit = Math.min(ceiling, limit + 1);
+                    healthy = 0;
+                }
+                if (active < limit) start();
+                advance();
+            }, Math.max(16, foregroundDelay));
+        };
+        const start = () => {
+            active++;
+            void run(jobs[cursor++]).catch(reason => { failure ??= { reason }; }).finally(() => {
+                active--;
+                advance();
+            });
+        };
+        if (!timing.busyFor?.()) {
+            for (let index = 0; index < Math.min(initial, jobs.length); index++) start();
+        }
+        advance();
+    });
+}
 
 type BatchGenerationPort = {
     projectId: string;
@@ -114,53 +176,51 @@ export function useCanvasBatchGeneration({ projectId, nodesRef, connectionsRef, 
             message.info("没有已勾选且可执行的变体，请先勾选需要生成的变体。");
             return;
         }
-        for (const job of jobs) {
-            const node = generationNodeForExecution(job.source, job.source.id, nodesRef.current, connectionsRef.current);
-            if (!ensureModelConfigured(buildGenerationConfig(effectiveConfig, node, job.mode), job.mode)) return;
-            if (job.mode === "image") try {
-                const context = buildProductGenerationContext(job.source.id, nodesRef.current, connectionsRef.current, job.prompt, job.placement.productVariant);
-                assertImageReferenceLimit(imageGenerationReferences(job.source, context.referenceImages, effectiveConfig.nodeRegenerateBehavior === "overwrite"));
-            } catch (error) {
-                if (!pulseProductPromptWarning(error)) message.error(error instanceof Error ? error.message : "参考图检查未通过");
-                return;
-            }
-        }
         batchGenerationRunning.current = true;
-        beginBatchCanvasSave(projectId);
-        const imageNodes = jobs.filter(job => job.mode === "image");
-        const boundedNodes = jobs.filter(job => job.mode !== "image");
-        const notices: string[] = [];
-        if (imageNodes.length) notices.push(`已加入 ${imageNodes.length} 个生图任务，共 ${productGenerationImageCount(jobs, effectiveConfig.canvasImageCount || effectiveConfig.count)} 张图片，全部并行提交`);
-        if (boundedNodes.length) {
-            const labels = { video: "视频", audio: "音频", text: "文本" };
-            const types = [...new Set(boundedNodes.map(job => labels[job.mode as keyof typeof labels]))].join("、");
-            notices.push(`已加入 ${boundedNodes.length} 个${types}任务，${boundedNodes.length > 3 ? "最多同时执行 3 个" : "同时执行"}`);
-        }
-        if (notices.length) message.info(notices.join("；"));
-        let failed = 0;
-        const runOne = async (job: ProductGenerationJob) => {
-            const node = nodesRef.current.find((item) => item.id === job.source.id);
-            if (!node) return;
-            try {
-                await handleGenerateNode(node.id, job.mode, job.prompt, job.placement);
-            } catch {
-                failed++;
-            }
-        };
-        const runImages = settleActivityGroup(imageNodes.map(runOne));
-        let cursor = 0;
-        const worker = async () => {
-            while (cursor < boundedNodes.length) await runOne(boundedNodes[cursor++]);
-        };
+        let batchSaveStarted = false;
         try {
-            // 生图不再经过数量 worker；其余模式继续保留原有 3 路限制。
+            for (const [index, job] of jobs.entries()) {
+                if (index > 0 && index % 16 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0));
+                const node = generationNodeForExecution(job.source, job.source.id, nodesRef.current, connectionsRef.current);
+                if (!ensureModelConfigured(buildGenerationConfig(effectiveConfig, node, job.mode), job.mode)) return;
+                if (job.mode === "image") try {
+                    const context = buildProductGenerationContext(job.source.id, nodesRef.current, connectionsRef.current, job.prompt, job.placement.productVariant);
+                    assertImageReferenceLimit(imageGenerationReferences(job.source, context.referenceImages, effectiveConfig.nodeRegenerateBehavior === "overwrite"));
+                } catch (error) {
+                    if (!pulseProductPromptWarning(error)) message.error(error instanceof Error ? error.message : "参考图检查未通过");
+                    return;
+                }
+            }
+            beginBatchCanvasSave(projectId);
+            batchSaveStarted = true;
+            const imageNodes = jobs.filter(job => job.mode === "image");
+            const boundedNodes = jobs.filter(job => job.mode !== "image");
+            const imageCapacity = batchImageCapacity(typeof window === "undefined" ? undefined : window.navigator);
+            const notices: string[] = [];
+            if (imageNodes.length) notices.push(`已加入 ${imageNodes.length} 个生图任务，共 ${productGenerationImageCount(jobs, effectiveConfig.canvasImageCount || effectiveConfig.count)} 张图片，将按本机负载自动调度`);
+            if (boundedNodes.length) {
+                const labels = { video: "视频", audio: "音频", text: "文本" };
+                const types = [...new Set(boundedNodes.map(job => labels[job.mode as keyof typeof labels]))].join("、");
+                notices.push(`已加入 ${boundedNodes.length} 个${types}任务，${boundedNodes.length > 3 ? "最多同时执行 3 个" : "同时执行"}`);
+            }
+            if (notices.length) message.info(notices.join("；"));
+            let failed = 0;
+            const runOne = async (job: ProductGenerationJob) => {
+                const node = nodesRef.current.find((item) => item.id === job.source.id);
+                if (!node || (node.metadata as ProductPromptMetadata)?.productPromptRetired) return;
+                try {
+                    await handleGenerateNode(node.id, job.mode, job.prompt, job.placement);
+                } catch {
+                    failed++;
+                }
+            };
             await settleActivityGroup([
-                runImages,
-                settleActivityGroup(Array.from({ length: Math.min(3, boundedNodes.length) }, worker)),
+                runAdaptiveImageBatch(imageNodes, runOne, imageCapacity),
+                runAdaptiveImageBatch(boundedNodes, runOne, { initial: Math.min(3, imageCapacity.initial), ceiling: 3 }),
             ]);
             if (failed) message.warning(`${failed} 个任务提交失败，其余任务已继续执行`);
         } finally {
-            const needsSave = finishBatchCanvasSave(projectId);
+            const needsSave = batchSaveStarted ? finishBatchCanvasSave(projectId) : null;
             if (needsSave !== null) {
                 let saveOutcome: "saved" | "not-saved" | "failed" = needsSave ? "failed" : "not-saved";
                 try {

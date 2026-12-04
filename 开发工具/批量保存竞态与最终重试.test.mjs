@@ -437,6 +437,7 @@ test("批量最终保存失败后释放批量门控，重试入口只恢复保�
   });
   const variants = variantModules();
   const module = await load("画布生成/批量生成操作.ts", {
+    "../安全与批量/前台活动.mjs": await import("../扩展功能/安全与批量/前台活动.mjs"),
     react: {
       useCallback: value => value,
       useRef: value => ({ current: value }),

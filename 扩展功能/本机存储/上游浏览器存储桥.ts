@@ -1,5 +1,6 @@
 import { canPreparePageUpgrade, flushPageUpgrade } from "../软件更新/升级页面状态.mjs";
 import { globalPlatformRules } from "../Excel画布/平台规则全局状态";
+import { foregroundActivity } from "../安全与批量/前台活动.mjs";
 // 根目录唯一维护来源；画布和失败通知共用本页保存状态与恢复队列。
 function shouldSkipStorageWrite(cache: ReadonlyMap<string, string>, failed: ReadonlyMap<string, unknown>, cacheKey: string, value: string, failureKey: string) {
     return cache.get(cacheKey) === value && !failed.has(failureKey);
@@ -41,11 +42,9 @@ const writes = new Set<Promise<unknown>>(), failed = new Map<string, unknown>();
 type StateSaveValue = string | (() => string);
 const scheduled = new Map<string, { value: StateSaveValue; due: number; timer: ReturnType<typeof setTimeout>; resolve: () => void; reject: (reason: unknown) => void; promise: Promise<void> }>();
 export const CANVAS_SAVE_QUIET_MS = 1000;
-const INPUT_QUIET_MS = 250;
-let lastInput = -Infinity, forcing = 0;
-const pointers = new Set<number>();
+let forcing = 0;
 const pausedChunks = new Set<() => void>();
-function busyFor() { return forcing ? 0 : pointers.size ? INPUT_QUIET_MS : Math.max(0, INPUT_QUIET_MS - (performance.now() - lastInput)); }
+function busyFor() { return forcing ? 0 : foregroundActivity.busyFor(); }
 function resumeChunks() { for (const resume of pausedChunks) resume(); }
 function waitForQuiet(): Promise<void> | undefined {
     if (!busyFor()) return;
@@ -157,21 +156,12 @@ export async function initializeSQLiteApplication() {
         }
     } });
     candidate.subscribe(statusChanged);
-    const activity = (event: Event) => {
-        if (event.type === "blur" && event.target !== window) return;
-        const pointer = event as PointerEvent;
-        if (event.type === "pointerdown") pointers.add(pointer.pointerId);
-        if (event.type === "pointerup" || event.type === "pointercancel") pointers.delete(pointer.pointerId);
-        if (event.type === "blur") pointers.clear();
-        lastInput = performance.now();
-    };
-    for (const event of ["pointerdown", "pointerup", "pointercancel", "wheel", "keydown", "input", "blur"])
-        window.addEventListener(event, activity, { capture: true, passive: true });
+    foregroundActivity.observe(window);
     window.addEventListener("beforeunload", event => { const status = storageStatus(); if (status.state === "saving" || status.state === "error") { event.preventDefault(); event.returnValue = ""; void flushSQLiteStorage().catch(() => {}); } });
     if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "hidden" && storageStatus().state === "saving") {
-            pointers.clear();
-            void flushSQLiteStorage().catch(() => {});
+        if (document.visibilityState === "hidden") {
+            foregroundActivity.reset();
+            if (storageStatus().state === "saving") void flushSQLiteStorage().catch(() => {});
         }
     });
     statusChanged();
@@ -228,7 +218,7 @@ export const sqliteForage = { createInstance(options: { name?: string; storeName
 function startScheduled(key: string) {
     const entry = scheduled.get(key); if (!entry || activeSaves.has(key)) return;
     const remaining = busyFor();
-    if (remaining && key === "infinite-canvas:canvas_store") {
+    if (remaining) {
         clearTimeout(entry.timer);
         entry.timer = setTimeout(() => startScheduled(key), remaining);
         return;
@@ -252,7 +242,7 @@ function startScheduled(key: string) {
     }
     // 只合并尚未发送的完整快照；在途及失败操作保留原恢复队列和operationId。
     let write: Promise<void>;
-    try { write = sqliteStateStorage.setItem(key, value, key === "infinite-canvas:canvas_store" ? waitForQuiet : undefined); }
+    try { write = sqliteStateStorage.setItem(key, value, waitForQuiet); }
     catch (error) {
         encodingFailures.set(key, value); failed.set("state:" + key, error);
         finish(); entry.reject(error); return;

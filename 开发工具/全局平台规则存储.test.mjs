@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { platformState } from './全局平台规则夹具.mjs';
 import * as upgradeState from '../扩展功能/软件更新/升级页面状态.mjs';
+import * as activity from '../扩展功能/安全与批量/前台活动.mjs';
 import { openWorkspace } from '../扩展功能/本机存储/SQLite工作区.mjs';
 import { createRecoverableApplicationStorage } from '../扩展功能/本机存储/可恢复应用存储.mjs';
 
@@ -32,6 +33,7 @@ test('实际存储桥在应用启动前载入全局规则，SQLite落盘重开�
             const window = { __guanSQLiteHost: { initialize: async () => runtime }, dispatchEvent() {}, addEventListener() {} };
             new Function('module', 'exports', 'require', 'window', code)(module, module.exports, id => {
                 if (id === '../软件更新/升级页面状态.mjs') return upgradeState;
+                if (id === '../安全与批量/前台活动.mjs') return activity;
                 assert.equal(id, '../Excel画布/平台规则全局状态'); return { globalPlatformRules: global };
             }, window);
             await module.exports.initializeSQLiteApplication();

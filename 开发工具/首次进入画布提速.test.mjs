@@ -37,6 +37,7 @@ function loadBridge(platform) {
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const module = { exports: {} };
   new Function('require', 'module', 'exports', code)(id => {
+    if (id === '../安全与批量/前台活动.mjs') return { foregroundActivity: { observe() {} } };
     if (id === '../Excel画布/平台规则全局状态') return { globalPlatformRules: platform };
     if (id === '../软件更新/升级页面状态.mjs') return {};
     throw Error(id);

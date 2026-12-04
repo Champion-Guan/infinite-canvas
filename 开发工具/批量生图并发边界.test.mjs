@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { transformWithEsbuild } from '../.运行/3100源/画布副本/web/node_modules/vite/dist/node/index.js';
 import { variantModules, variantFixture } from './产品变体生成夹具.mjs';
+import { createForegroundActivity, foregroundActivity } from '../扩展功能/安全与批量/前台活动.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -23,6 +24,7 @@ async function load() {
     };
     new Function('require', 'module', 'exports', code)(id => {
         const dependencies = {
+            '../安全与批量/前台活动.mjs': { foregroundActivity },
             react: { useCallback: value => value, useRef: value => ({ current: value }) },
             '@/types/canvas': { CanvasNodeType: { Text: 'text', Config: 'config', Image: 'image', Video: 'video', Audio: 'audio' } },
             '@/constant/canvas': { getNodeSpec: () => ({ width: 340, height: 240 }) },
@@ -136,34 +138,46 @@ test('配置全部运行中时显示实际运行状态，不错误宣称画布�
     assert.deepEqual(f.messages, [['info', '生成配置正在执行，可在卡片查看状态或停止任务。']]);
 });
 
-test('超过3个生图任务全部立即并行启动，不受视频文本音频的3路限制影响', async () => {
-    const f = await fixture(Array.from({ length: 7 }, (_, index) => node(`image-${index}`)));
+test('204个生图任务分批补位，预检期间让出事件循环，每个任务只执行一次', async () => {
+    const f = await fixture(Array.from({ length: 204 }, (_, index) => node(`image-${index}`)));
     const running = f.api.generateAllConfigNodes();
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(f.calls.length, 7);
-    assert.equal(f.maxImage, 7);
-    assert.equal(f.activeImage, 7);
-    assert.match(f.messages[0][1], /全部并行提交/);
-    f.gate.resolve();
-    await running;
+    try {
+        assert.equal(f.calls.length, 0);
+        while (!f.calls.length) await new Promise(resolve => setTimeout(resolve, 1));
+        assert.equal(f.activeImage, 4);
+        assert.match(f.messages[0][1], /204 个生图任务.*按本机负载自动调度/);
+    } finally { f.gate.resolve(); await running; }
+    assert.equal(new Set(f.calls.map(call => call.id)).size, 204);
+    assert.ok(f.maxImage <= 6);
     assert.equal(f.activeImage, 0);
 });
 
-test('混合批量中生图不设上限，但视频等模式继续最多3路', async () => {
+test('混合批量中生图按设备调度，视频等模式继续最多3路', async () => {
     const f = await fixture([
         ...Array.from({ length: 5 }, (_, index) => node(`image-${index}`)),
         ...Array.from({ length: 5 }, (_, index) => node(`video-${index}`, 'video')),
     ]);
     const running = f.api.generateAllConfigNodes();
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(f.calls.filter(item => item.mode === 'image').length, 5);
-    assert.equal(f.maxImage, 5);
+    assert.equal(f.calls.filter(item => item.mode === 'image').length, 4);
+    assert.equal(f.maxImage, 4);
     assert.equal(f.maxBounded, 3);
     assert.equal(f.activeBounded, 3);
     f.gate.resolve();
     await running;
     assert.equal(f.calls.length, 10);
     assert.equal(f.activeBounded, 0);
+});
+
+test('尚在排队的配置被删除或停用后跳过', async () => {
+    const f = await fixture(Array.from({ length: 7 }, (_, index) => node(`image-${index}`)));
+    const running = f.api.generateAllConfigNodes();
+    assert.equal(f.calls.length, 4);
+    f.nodesRef.current.splice(4, 1);
+    f.nodesRef.current[4].metadata.productPromptRetired = true;
+    f.gate.resolve();
+    await running;
+    assert.deepEqual(f.calls.map(call => call.id), ['image-0', 'image-1', 'image-2', 'image-3', 'image-6']);
 });
 
 test('执行全部配置一次展开所有变体，传递快照与位置，不按变体串行', async () => {
@@ -173,10 +187,69 @@ test('执行全部配置一次展开所有变体，传递快照与位置，不�
     const f = await fixture([input.parameter, input.text, ...configs], connections);
     const running = f.api.generateAllConfigNodes();
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(f.calls.length, 8); assert.equal(f.maxImage, 8);
+    assert.equal(f.calls.length, 4); assert.equal(f.maxImage, 4);
+    f.gate.resolve(); await running;
+    assert.equal(f.calls.length, 8);
     assert.equal(f.calls.filter(call => call.placement.productVariant.snapshot.id === 'red').length, 4);
     assert.equal(f.calls.filter(call => call.placement.productVariant.snapshot.id === 'blue').length, 4);
-    f.gate.resolve(); await running;
+});
+
+test('按核心数和内存选择并发，浏览器积压时暂停补位，恢复后逐步提高并发', async () => {
+    const { batchImageCapacity, runAdaptiveImageBatch } = await load();
+    assert.deepEqual(batchImageCapacity({ hardwareConcurrency: 4, deviceMemory: 2 }), { initial: 4, ceiling: 4 });
+    assert.deepEqual(batchImageCapacity({ hardwareConcurrency: 16, deviceMemory: 8 }), { initial: 6, ceiling: 16 });
+    const timers = [], tasks = [];
+    let time = 0;
+    const tick = async (delay = 16) => {
+        assert.ok(timers.length);
+        time += delay;
+        timers.shift()();
+    };
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    const run = runAdaptiveImageBatch(Array.from({ length: 20 }, (_, index) => index), () => {
+        const gate = deferred();
+        tasks.push(gate);
+        return gate.promise;
+    }, { initial: 4, ceiling: 6 }, { now: () => time, schedule: callback => timers.push(callback) });
+    assert.equal(tasks.length, 4);
+    tasks[0].resolve(); await flush(); await tick(80);
+    tasks[1].resolve(); await flush();
+    assert.equal(timers.length, 0);
+    tasks[2].resolve(); await flush();
+    for (let index = 0; index < 8; index++) {
+        await tick();
+        if (index < 7) { tasks[index + 3].resolve(); await flush(); }
+    }
+    assert.equal(timers.length, 1, '连续健康后能再补一个并发槽位');
+    await tick();
+    while (tasks.length < 20) {
+        tasks.forEach(task => task.resolve());
+        await flush(); await tick();
+    }
+    tasks.forEach(task => task.resolve());
+    await run;
+});
+test('保留已经开始的请求，拖动期间暂停补位，放手后才提交下一项', async () => {
+    const { runAdaptiveImageBatch } = await load();
+    const listeners = new Map(), timers = [], started = [], first = deferred();
+    let now = 0;
+    const activity = createForegroundActivity(() => now);
+    activity.observe({ addEventListener: (type, callback) => listeners.set(type, callback) });
+    const run = runAdaptiveImageBatch([1, 2], async job => {
+        started.push(job);
+        if (job === 1) await first.promise;
+    }, { initial: 1, ceiling: 1 }, {
+        now: () => now, schedule: callback => timers.push(callback), busyFor: activity.busyFor,
+    });
+    listeners.get('pointerdown')({ type: 'pointerdown', pointerId: 1 });
+    first.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    now += 1000; timers.shift()();
+    assert.deepEqual(started, [1]);
+    listeners.get('pointerup')({ type: 'pointerup', pointerId: 1 });
+    now += 250; timers.shift()();
+    await run;
+    assert.deepEqual(started, [1, 2]);
 });
 
 test('整批发现未配图变体时不提交部分任务，直接显示具体变体的错误', async () => {

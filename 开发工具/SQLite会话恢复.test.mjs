@@ -18,6 +18,7 @@ import { openSQLiteCredentialVault } from '../扩展功能/本机凭据/SQLite�
 import { createLocalAuthorizationGateway as createCurrentAuthorizationGateway } from '../扩展功能/本机服务/本机授权网关.mjs';
 import { authorizeLocalStorage as authorizeCurrentStorage } from '../扩展功能/本机存储/本机授权客户端.mjs';
 import * as upgradeState from '../扩展功能/软件更新/升级页面状态.mjs';
+import * as activity from '../扩展功能/安全与批量/前台活动.mjs';
 
 const code = expected => error => error.code === expected;
 function loadStorageBridge() {
@@ -27,6 +28,7 @@ function loadStorageBridge() {
   const module = { exports: {} };
   new Function('module', 'exports', 'require', js)(module, module.exports,
     id => { if (id === '../Excel画布/平台规则全局状态') return { globalPlatformRules: { initialize: async () => {} } };
+      if (id === '../安全与批量/前台活动.mjs') return activity;
       assert.equal(id, '../软件更新/升级页面状态.mjs'); return upgradeState; });
   return module.exports;
 }

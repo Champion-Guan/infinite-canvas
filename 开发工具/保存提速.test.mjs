@@ -267,6 +267,8 @@ const source = readFileSync(new URL('../扩展功能/本机存储/上游浏览�
 const { code } = await transformWithEsbuild(source, '上游浏览器存储桥.ts', { loader: 'ts', format: 'cjs', target: 'es2022', tsconfigRaw: '{}' });
 async function bridge({ verifiedBaseline = false, autoAck = false, failSynchronously = () => false } = {}) {
   let time = 0, id = 0;
+  const { createForegroundActivity } = await import('../扩展功能/安全与批量/前台活动.mjs');
+  const foregroundActivity = createForegroundActivity(() => time);
   const timers = new Map(), operations = [], listeners = new Map();
   const app = { createInstance: options => ({ iterate: async callback => {
     if (verifiedBaseline && options.storeName === 'app_state') callback('{"state":{"projects":[]}}', '画布', 1);
@@ -282,7 +284,8 @@ async function bridge({ verifiedBaseline = false, autoAck = false, failSynchrono
     addEventListener(type, callback) { listeners.set(type, callback); } };
   new Function('module', 'exports', 'window', 'setTimeout', 'clearTimeout', 'performance', 'require', code)(module, module.exports, window,
     (run, delay) => { const key = ++id; timers.set(key, { run, at: time + delay }); return key; }, key => timers.delete(key), { now: () => time },
-    id => { if (id === '../Excel画布/平台规则全局状态') return { globalPlatformRules: { initialize: async () => {} } };
+    id => { if (id === '../安全与批量/前台活动.mjs') return { foregroundActivity };
+      if (id === '../Excel画布/平台规则全局状态') return { globalPlatformRules: { initialize: async () => {} } };
       assert.equal(id, '../软件更新/升级页面状态.mjs'); return upgradeState; });
   await module.exports.initializeSQLiteApplication();
   function advance(ms) {

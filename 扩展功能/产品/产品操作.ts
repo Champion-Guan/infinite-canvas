@@ -50,7 +50,7 @@ export async function saveProductCanvas(id: string, options: { force?: boolean; 
     // 最终检查点的持久化放行在 useProductCanvasSave 的真实 persist 边界发放。
     // 这里不能包住整个 saves.flush，否则等待 React 提交票据期间，其他
     // Zustand 更新可能抢先消费一次性放行票据。
-    await saves.flush(id, { forceBatch });
+    await saves.flush(id, { forceBatch, ...(forceBatch ? { deferSQLiteFlush: true } : {}) });
     // 保存请求可能在批量开始前已经进入队列；真正准备写入 SQLite
     // 时再次检查，避免批量执行期间仍提交一次整画布。
     if (isBatchCanvasSaveActive(id) && !forceBatch) {
@@ -58,7 +58,7 @@ export async function saveProductCanvas(id: string, options: { force?: boolean; 
       return { persisted: false, deferred: true };
     }
     try {
-      await flushSQLiteStorage();
+      await flushSQLiteStorage(forceBatch ? { background: true } : undefined);
     } catch (error) {
       // 批量最终快照只允许对已经进入SQLite恢复队列的保存做一次
       // 有界重试。这样瞬时连接/会话错误不会把用户留在失败状态，
@@ -69,6 +69,7 @@ export async function saveProductCanvas(id: string, options: { force?: boolean; 
         throw error;
       await retrySQLiteStorage();
     }
+    if (forceBatch) saves.acknowledge(id);
     return { persisted: true, deferred: false };
   };
   return commit();

@@ -9,6 +9,7 @@ import { openWorkspace } from '../扩展功能/本机存储/SQLite工作区.mjs'
 import { createRecoverableApplicationStorage } from '../扩展功能/本机存储/可恢复应用存储.mjs';
 import { StorageError } from '../扩展功能/本机存储/协议.mjs';
 import * as upgradePage from '../扩展功能/软件更新/升级页面状态.mjs';
+import * as activity from '../扩展功能/安全与批量/前台活动.mjs';
 
 const code = expected => error => error.code === expected, roots = [];
 function fixture(fault = async action => action(), options = {}) {
@@ -222,6 +223,7 @@ test('升级准备调用真实画布检查点后等待SQLite回执，丢失回�
       const module = { exports: {} };
       new Function('require', 'module', 'exports', js)(id => {
         if (id === '../Excel画布/平台规则全局状态') return { globalPlatformRules: { initialize: async () => {} } };
+        if (id === '../安全与批量/前台活动.mjs') return activity;
         assert.equal(id, '../软件更新/升级页面状态.mjs'); return upgradePage;
       }, module, module.exports);
       const b = module.exports;

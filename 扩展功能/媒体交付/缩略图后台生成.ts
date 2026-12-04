@@ -1,17 +1,26 @@
+import { backgroundDeviceSlots, foregroundActivity, waitForForegroundIdle } from "../安全与批量/前台活动.mjs";
+
 type Job = { blob: Blob; maxEdge: number; resolve(value?: Blob): void; reject(error: Error): void };
 type Slot = { worker: Worker; job?: Job; timer?: ReturnType<typeof setTimeout> };
 const slots: Slot[] = [], waiting: Job[] = [];
 let idleTimer: ReturnType<typeof setTimeout> | undefined;
+let waitingForIdle = false;
 
 export function imagePreviewParallelism() {
-    const cores = typeof navigator === "undefined" ? 4 : navigator.hardwareConcurrency || 4;
-    return Math.max(1, Math.min(4, Math.floor(cores / 2)));
+    return backgroundDeviceSlots(4);
 }
 
 function drain() {
     if (idleTimer) clearTimeout(idleTimer);
     idleTimer = undefined;
     while (waiting.length) {
+        if (foregroundActivity.busyFor()) {
+            if (!waitingForIdle) {
+                waitingForIdle = true;
+                void Promise.resolve(waitForForegroundIdle()).then(() => { waitingForIdle = false; drain(); });
+            }
+            return;
+        }
         let slot = slots.find(item => !item.job);
         if (!slot && slots.length < imagePreviewParallelism()) {
             try {
@@ -59,8 +68,13 @@ function drain() {
 }
 
 export async function createImageThumbnailInBackground(blob: Blob, fallback: () => Promise<Blob | undefined>, maxEdge = 768) {
-    if (typeof Worker === "undefined" || typeof OffscreenCanvas === "undefined") return fallback();
+    const runFallback = async () => {
+        await waitForForegroundIdle();
+        return fallback();
+    };
+    if (typeof Worker === "undefined" || typeof OffscreenCanvas === "undefined") return runFallback();
+    foregroundActivity.observe();
     try {
         return await new Promise<Blob | undefined>((resolve, reject) => { waiting.push({ blob, maxEdge, resolve, reject }); drain(); });
-    } catch { return fallback(); }
+    } catch { return runFallback(); }
 }

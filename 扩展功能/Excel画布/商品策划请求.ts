@@ -29,6 +29,7 @@ import { PRODUCT_PLAN_REPAIR_ROLE, PRODUCT_PLAN_VARIANT_REPAIR_ROLE, ProductPlan
     savedProductPlanningCandidate, validateProductPlanConfirmations, validateRepairedProductPlan, type ProductPlanningCandidate, type VariantRepairProgress } from "./商品策划协议恢复";
 import { PRODUCT_BATCH_ROLE, PRODUCT_BATCH_SLOT, PRODUCT_CONCISE_OUTLINE, PRODUCT_OUTLINE_CONFIRMATION_LINKS, PRODUCT_OUTLINE_OUTPUT, PRODUCT_OUTLINE_SLOT, PRODUCT_PLANNING_CONCURRENCY, PRODUCT_SHARED_BASE_ROLE, PRODUCT_VARIANT_PATCH_ROLE,
     isProductPlanningGroup, productPlanningBaseProgress, productPlanningBatch, productPlanningGroups, productPlanningOutline } from "./商品策划分批";
+import { backgroundDeviceSlots, foregroundActivity } from "../安全与批量/前台活动.mjs";
 
 async function saved(productId: string) {
     const result = await saveProductCanvas(productId);
@@ -166,13 +167,16 @@ const isPlanningRateLimit = (error: unknown) => {
 const planningWaiters = new Set<() => void>();
 let activePlanningRequests = 0;
 function planningRequestLimiter(initialLimit: number, signal: AbortSignal) {
+    foregroundActivity.observe();
+    const sharedLimit = globalThis.window ? backgroundDeviceSlots(PRODUCT_PLANNING_CONCURRENCY) : PRODUCT_PLANNING_CONCURRENCY;
+    if (globalThis.window) initialLimit = backgroundDeviceSlots(initialLimit);
     let active = 0, limit = initialLimit, pausedUntil = 0, raiseAfter = 0;
     return async function run<T>(work: () => Promise<T>) {
         for (;;) {
             signal.throwIfAborted();
-            const pause = pausedUntil - Date.now();
+            const pause = Math.max(pausedUntil - Date.now(), foregroundActivity.busyFor());
             if (pause > 0) await planningRetryDelay(signal, pause);
-            else if (active < limit && activePlanningRequests < PRODUCT_PLANNING_CONCURRENCY) break;
+            else if (active < limit && activePlanningRequests < sharedLimit) break;
             else await new Promise<void>(resolve => {
                 const wake = () => {
                     planningWaiters.delete(wake);
@@ -843,6 +847,11 @@ confirmations 保留输入中的所有事项及原ID，imageKeys仅指向existin
 }
 
 export async function translateProductPrompt(ctx: CanvasNodeContext, productId: string, variantId: string | undefined, signal: AbortSignal, explicitRetry = false) {
+    const schedule = planningRequestLimiter(PRODUCT_PLANNING_CONCURRENCY, signal);
+    return schedule(() => translateProductPromptNow(ctx, productId, variantId, signal, explicitRetry));
+}
+
+async function translateProductPromptNow(ctx: CanvasNodeContext, productId: string, variantId: string | undefined, signal: AbortSignal, explicitRetry: boolean) {
     const release = productCanvasResidency.acquire(productId);
     try {
     signal.throwIfAborted();

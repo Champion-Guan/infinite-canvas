@@ -144,6 +144,7 @@ async function batchModule(generationParameters = { promptGenerationPatch: () =>
   const batchSave = await load('画布生成/批量保存协调.ts', {});
   const variants = variantModules();
   const module = await load('画布生成/批量生成操作.ts', {
+    '../安全与批量/前台活动.mjs': await import('../扩展功能/安全与批量/前台活动.mjs'),
     react: hooks, '@/types/canvas': { CanvasNodeType: { Config: 'config', Text: 'text', Image: 'image', Video: 'video', Audio: 'audio' } },
     '@/constant/canvas': { getNodeSpec: () => ({ width: 100, height: 80 }) },
     '@/lib/canvas/canvas-node-factory': { createCanvasNode: (type, position, metadata) => ({ id: 'new-config', type, position, width: 100, height: 80, metadata: { status: 'idle', ...metadata } }) },
@@ -190,7 +191,7 @@ test('只补齐Excel提示词配置与连线不执行生成，也不把产品胶
   assert.equal(nodesRef.current[1].metadata.size, '900x1200');
   assert.deepEqual(canvasTaskSummary(nodesRef.current, connectionsRef.current), { status: 'idle', taskId: '', startedAt: 0 });
 });
-test('批量生图全部并行，失败继续，运行中卡片跳过且重复点击不重复排队', async () => {
+test('批量生图有界并发，失败继续，运行中卡片跳过且重复点击不重复排队', async () => {
   const { useCanvasBatchGeneration } = await batchModule();
   const gates = [], calls = [], warnings = [], placements = [], notices = [];
   let active = 0, peak = 0;
@@ -202,13 +203,13 @@ test('批量生图全部并行，失败继续，运行中卡片跳过且重复�
   });
   const first = api.generateAllConfigNodes();
   await api.generateAllConfigNodes();
-  assert.equal(calls.length, 6);
-  assert.match(notices[0], /6 个生图任务.*全部并行提交/);
+  assert.equal(calls.length, 4);
+  assert.match(notices[0], /6 个生图任务.*按本机负载自动调度/);
   assert.doesNotMatch(notices[0], /最多同时|视频|音频|文本/);
-  while (calls.length < 6) { gates.shift()(); await new Promise(done => setImmediate(done)); }
+  while (calls.length < 6) { gates.splice(0).forEach(done => done()); await new Promise(done => setTimeout(done, 20)); }
   while (gates.length) gates.shift()();
   await first;
-  assert.equal(peak, 6); assert.equal(new Set(calls).size, 6); assert.ok(!calls.includes('busy'));
+  assert.equal(peak, 4); assert.equal(new Set(calls).size, 6); assert.ok(!calls.includes('busy'));
   assert.match(warnings[0], /1 个任务提交失败/);
   assert.equal(new Set(placements.map(item => item.columnX)).size, 1);
   assert.equal(new Set(placements.map(item => item.batchId)).size, 1);

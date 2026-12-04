@@ -4,9 +4,11 @@ import { createThumbnailCache } from "./缩略图缓存";
 import { createImageThumbnailInBackground } from "./缩略图后台生成";
 import { createImageThumbnail } from "@/lib/image-thumbnail";
 import { validImageSource } from "./图片解码交接";
+import { waitForForegroundIdle } from "../安全与批量/前台活动.mjs";
 
 const previews = createThumbnailCache({ maxEntries: 512, maxBytes: 16 * 1024 * 1024 });
 let previewStore: ReturnType<typeof sqliteForage.createInstance> | undefined;
+let previewWrites = Promise.resolve();
 const sourceKeys = new WeakMap<object, Promise<string>>();
 export const isEmbeddedCanvasImage = (source?: string) => Boolean(source && deferredCanvasMediaPreview(source));
 
@@ -43,12 +45,14 @@ export async function resolveEmbeddedCanvasPreview(fallback: string | undefined,
             blob = await response.blob();
         }
         const result = await createImageThumbnailInBackground(blob, () => createImageThumbnail(blob, edge), edge) || blob;
-        // 派生缓存落盘不阻塞第一张画面；页面关闭仍由既有SQLite排空门禁保护。
         if (key) {
-            const persist = () => { void previewStore!.setItem(key!, { version: 1, blob: result }).catch(() => {}); };
-            // Preview persistence is a cache write, not part of the canvas
-            // commit. Keep it off the zoom/pan tail so SQLite IPC cannot
-            // compete with the frame that hands control back to the user.
+            const cacheKey = key;
+            const persist = () => {
+                previewWrites = previewWrites.then(async () => {
+                    await waitForForegroundIdle();
+                    await previewStore!.setItem(cacheKey, { version: 1, blob: result });
+                }).catch(() => {});
+            };
             if (typeof requestIdleCallback === "function") requestIdleCallback(persist, { timeout: 1500 });
             else setTimeout(persist, 1000);
         }

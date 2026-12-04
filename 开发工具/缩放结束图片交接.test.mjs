@@ -52,6 +52,7 @@ test('旧产品包只有内嵌原图时先生成预览，同一来源并发读�
         const { resolveEmbeddedCanvasPreview } = variantModules({
             '../本机存储/画布媒体延迟恢复.mjs': { deferredCanvasMediaPreview: () => undefined, restoreCanvasMedia: async () => { restores++; return 'blob:original'; } },
             '../本机存储/上游浏览器存储桥': {},
+        '../安全与批量/前台活动.mjs': { waitForForegroundIdle() {} },
             './缩略图后台生成': { createImageThumbnailInBackground: async (_blob, _fallback, edge) => {
                 conversions++; assert.equal(edge, 192); return new Blob(['preview'], { type: 'image/webp' });
             } },
@@ -85,13 +86,17 @@ test('下载和详情明确读取旧产品包原图时恢复延迟地址，保�
 
 test('同一原媒体刷新后读取持久预览，不再读取或解码原图；原件变化不误用旧缓存', async () => {
     const saved = new Map(), originals = [], generated = [], lookups = [];
-    const previousReader = globalThis.FileReader;
+    const previousReader = globalThis.FileReader, previousIdle = globalThis.requestIdleCallback;
+    let allowWrite;
+    const foregroundBusy = new Promise(resolve => { allowWrite = resolve; });
+    globalThis.requestIdleCallback = write => queueMicrotask(write);
     globalThis.FileReader = class { readAsDataURL(blob) { this.result = `blob:test-preview-${blob.size}`; queueMicrotask(() => this.onload()); } };
     const read = identity => deferCanvasMediaUrl(() => { throw Error('预览不创建原图URL'); }, () => {}, {
         identity, readBlob: async () => { originals.push(identity); return new Blob([identity]); },
     });
     const first = read('original-a'), reload = read('original-a'), changed = read('original-b');
     const load = () => variantModules({
+        '../安全与批量/前台活动.mjs': { waitForForegroundIdle: () => foregroundBusy },
         '../本机存储/画布媒体延迟恢复.mjs': { deferredCanvasMediaPreview, restoreCanvasMedia },
         '../本机存储/上游浏览器存储桥': { sqliteForage: { createInstance: () => ({
             getItem: async key => { lookups.push(key); return saved.get(key); },
@@ -106,12 +111,18 @@ test('同一原媒体刷新后读取持久预览，不再读取或解码原图�
         assert.equal(one.isEmbeddedCanvasImage(first), true);
         await Promise.all(Array.from({ length: 10 }, () => one.resolveEmbeddedCanvasPreview(first, 192)));
         assert.deepEqual(originals, ['original-a']); assert.deepEqual(generated, [192]);
+        assert.equal(saved.size, 0);
+        allowWrite();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(saved.size, 1);
         await load().resolveEmbeddedCanvasPreview(reload, 192);
         assert.deepEqual(originals, ['original-a']); assert.deepEqual(generated, [192]);
         assert.equal(lookups[0], lookups[1]); assert.ok(lookups[0].length < 128);
         await load().resolveEmbeddedCanvasPreview(changed, 192);
         assert.deepEqual(originals, ['original-a', 'original-b']); assert.notEqual(lookups[1], lookups[2]);
     } finally {
+        allowWrite();
+        globalThis.requestIdleCallback = previousIdle;
         globalThis.FileReader = previousReader;
         [first, reload, changed].forEach(releaseDeferredCanvasMedia);
     }

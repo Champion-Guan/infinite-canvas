@@ -8,6 +8,7 @@ import type { CanvasGenerationRequest } from "./并发生成状态";
 import { validateProductPromptInputs } from "../Excel画布/商品提示词输入";
 import { pulseProductPromptWarning } from "../Excel画布/商品提示词阻止反馈";
 import { planSingleProductVariantJob, registerSingleVariantGeneration } from "./单变体生成";
+import { batchImageCapacity, runAdaptiveImageBatch } from "./批量生成操作";
 
 type Port = {
     projectId: string;
@@ -30,8 +31,12 @@ export function useProductVariantGeneration({ projectId, nodesRef, connectionsRe
         beginBatchCanvasSave(projectId);
         message.info(`开始生成 ${jobs.length} 个变体，共 ${productGenerationImageCount(jobs, count)} 张图片`);
         try {
-            const outcomes = await Promise.allSettled(jobs.map(job => execute(id, job.mode, job.prompt, job.placement)));
-            if (outcomes.some(item => item.status === "rejected")) message.error("部分变体提交失败，请查看对应结果卡片。");
+            const capacity = batchImageCapacity(globalThis.window?.navigator);
+            try {
+                await runAdaptiveImageBatch(jobs, job => execute(id, job.mode, job.prompt, job.placement), capacity);
+            } catch {
+                message.error("部分变体提交失败，请查看对应结果卡片。");
+            }
         } finally {
             try {
                 const needsSave = finishBatchCanvasSave(projectId);
