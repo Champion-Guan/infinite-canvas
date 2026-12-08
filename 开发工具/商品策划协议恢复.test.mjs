@@ -446,6 +446,31 @@ test('无变体的大方案也并行写全文，一次保存所有提示词卡�
     assert.equal(f.parameter.metadata.productImagePlan.imageCount,17);
 });
 
+test('变体差异稿保留数量变量，配件图片仍由用户确认', () => {
+    const {productPlanningOutline, productPlanningBatch} = variantModules().load('Excel画布/商品策划分批.ts');
+    const plan = batchOutline(1);
+    const clipCount = {...confirmation, id:'clip-count', kind:'number', imageKeys:['plan-0']};
+    const accessories = {...clipCount, id:'included-accessories', kind:'image'};
+    plan.confirmations = [clipCount, accessories];
+    const outline = productPlanningOutline(JSON.stringify(plan), () => {}, true);
+    const base = sharedBatch(0,1);
+    const branch = {factId:'clip-count', unknown:body, known:{chinese:'展示 {{value}} 个夹子。', english:'Show {{value}} clips.'}};
+    base.prompts[0].prompt.segments[0] = {chinese:`${body.chinese} {{fact:clip-count}}`, english:`${body.english} {{fact:clip-count}}`};
+    base.prompts[0].prompt.conditions = [branch];
+    const snapshot = productPlanningBatch(outline,['red']).merge(JSON.stringify(base));
+    const entry = variantPatch('plan-0','red');
+    entry.patch.segments[0].chinese += ' {{fact:included-accessories}}';
+    entry.patch.segments[0].english += ' {{fact:included-accessories}}';
+    entry.patch.conditions = [{factId:'included-accessories',unknown:body}];
+    const merged = JSON.parse(productPlanningBatch(snapshot,['red']).merge(JSON.stringify({prompts:[entry]}),true));
+    const prompt = merged.images[0].variants.red;
+    assert.deepEqual(prompt.conditions,[branch]);
+    assert.match(prompt.segments[0].chinese, /\{\{fact:clip-count\}\}/);
+    assert.match(prompt.segments[0].english, /\{\{fact:clip-count\}\}/);
+    assert.doesNotMatch(JSON.stringify(prompt), /included-accessories/);
+    assert.ok(merged.confirmations.some(field => field.id === 'included-accessories'));
+});
+
 test('差异稿不能漏掉产品段落、覆盖共用摄影或返回其他变体', () => {
     const {productPlanningOutline, productPlanningBatch} = variantModules().load('Excel画布/商品策划分批.ts');
     const outline = productPlanningOutline(JSON.stringify(batchOutline(1)), () => {}, true);

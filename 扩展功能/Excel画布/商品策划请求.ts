@@ -164,7 +164,7 @@ function planningBatchValidationError(label: string, cause: unknown) {
     const issues = productPlanProtocolIssues(cause)
         ?? productPlanProtocolIssues(cause instanceof Error ? cause.cause : undefined);
     const detail = issues?.length
-        ? `${reason}\n${issues.slice(0, 8).map(issue => `${issue.path}: ${issue.problem}`).join("\n")}`
+        ? `${reason}\n${issues.slice(0, 8).map(issue => `${issue.path}: ${issue.problem}${issue.factId ? ` (${issue.factId})` : ""}`).join("\n")}`
         : reason;
     return Object.assign(Error(`${label} ${detail} 已保存的进度可继续使用。`, {cause}),
         {code: "product_plan_batch_invalid", detail});

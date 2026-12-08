@@ -1,6 +1,6 @@
 import { normalizeProductPlanImageKeys } from "./商品策划标识规则";
 import { assignedVariantMainImages, remapMainImageKeys } from "./商品策划任务规则";
-import { parseConfirmations, type Confirmation } from "./商品待确认规则";
+import { factToken, factTokens, parseConfirmations, type Confirmation } from "./商品待确认规则";
 import { validateProductPlanPrompt, type ProductImageBrief } from "./商品提示词规则";
 
 export const PRODUCT_OUTLINE_SLOT = "product-image-plan-outline";
@@ -101,7 +101,7 @@ function separatePromptParagraphs(prompt: PromptParts): PromptParts {
     return {...prompt, segments: paragraphs(prompt.segments), designSegments: paragraphs(prompt.designSegments)};
 }
 
-function assembleVariant(image: PlanImage, value: unknown): PromptParts {
+function assembleVariant(image: PlanImage, value: unknown, confirmations: Confirmation[]): PromptParts {
     const base = image.prompt as PromptParts;
     const slots = readVariantSlots(image.variantSlots, base);
     const patch = value as Partial<Record<SegmentField, Record<string, Segment>>> & {conditions?: unknown} | null;
@@ -121,7 +121,28 @@ function assembleVariant(image: PlanImage, value: unknown): PromptParts {
     }
     if (Object.hasOwn(patch, "conditions")) {
         if (!Array.isArray(patch.conditions)) throw incomplete("patch.conditions 必须是数组。");
-        result.conditions = patch.conditions;
+        const manualFacts = new Set(confirmations.filter(field => field.imageKeys.includes(image.key)
+            && (field.kind === "image" || field.kind === "supplement")).map(field => field.id));
+        const overrides = patch.conditions.filter(item => !manualFacts.has(item?.factId));
+        const overridden = new Set(overrides.map(item => item?.factId));
+        result.conditions = [...(Array.isArray(base.conditions) ? base.conditions.filter(item => !overridden.has(item?.factId)) : []), ...overrides];
+        for (const field of segmentFields) {
+            result[field] = result[field].map(segment => {
+                const withoutManualFacts = (text: string) =>
+                    factTokens(text).filter(id => manualFacts.has(id)).reduce((value, id) => value.replaceAll(factToken(id), ""), text);
+                return {chinese: withoutManualFacts(segment.chinese), english: withoutManualFacts(segment.english)};
+            });
+        }
+    }
+    for (const language of ["chinese", "english"] as const) {
+        const present = new Set(segmentFields.flatMap(field => result[field].flatMap(segment => factTokens(segment[language]))));
+        // A replacement can drop a placeholder that belongs to the unchanged product facts.
+        for (const field of segmentFields) {
+            result[field] = result[field].map((segment, index) => {
+                const missing = factTokens(base[field][index][language]).filter(id => !present.has(id));
+                return missing.length ? {...segment, [language]: `${segment[language].trimEnd()} ${missing.map(factToken).join(" ")}`} : segment;
+            });
+        }
     }
     return separatePromptParagraphs(result);
 }
@@ -245,7 +266,7 @@ export function productPlanningBatch(snapshot: string, variantIds: string[], gro
                 try {
                     if (entry.rewrite !== undefined || (mode === "patch" ? entry.prompt !== undefined : entry.patch !== undefined))
                         throw incomplete(mode === "patch" ? "变体差异条目只填 patch，或单独标记 rewrite: true。" : "此批条目需要完整 prompt。");
-                    prompt = mode === "patch" ? assembleVariant(image, entry.patch) : entry.prompt;
+                    prompt = mode === "patch" ? assembleVariant(image, entry.patch, confirmations) : entry.prompt;
                     validateProductPlanPrompt(prompt, confirmations, entry.key);
                     slots = mode === "base" ? readVariantSlots(entry.variantSlots, prompt as PromptParts) : undefined;
                 } catch (error) {
