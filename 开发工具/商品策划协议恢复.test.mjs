@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { variantFixture, variantModules } from './产品变体生成夹具.mjs';
+import { recoverGenerationResponse } from '../扩展功能/生成任务/本机任务响应恢复.mjs';
 
 const confirmation = { id: 'brakes', label: '是否带刹车', question: '销售款是否带刹车？',
     kind: 'choice', unit: '', scope: 'shared', scopes: [], imageKeys: ['detail'], fallback: '未知时只展示可见脚轮。' };
@@ -251,6 +252,79 @@ test('六组遇到上游429后自动降低新请求并发；一次启动仍全�
     assert.ok(peak > 1 && peak <= 3, `限流后在途 ${peak}`);
     assert.equal(f.operations.length,1);
     assert.equal(f.parameter.metadata.productImagePlan.imageCount,12);
+});
+
+test('本组变体提示词漏填片段时，自动带着校验原因修正并一次落卡', async () => {
+    const slot = 'product-image-plan-group:1';
+    let invalidTargets;
+    let repaired = false;
+    const f = fixture(request => {
+        const response = sharedResponse(request, 12);
+        const data = requestData(request);
+        const messages = request.messages[1].content;
+        if (request.scope.slotId !== slot || !data.targets[0].variantId) {
+            assert.equal(messages.some(part => part.text?.includes('previousValidationError')), false);
+            return response;
+        }
+        if (!invalidTargets) {
+            invalidTargets = data.targets;
+            response.prompts[0].patch.segments = {};
+        } else {
+            assert.equal(repaired, false);
+            repaired = true;
+            assert.deepEqual(data.targets, invalidTargets);
+            const {previousValidationError} = JSON.parse(messages.at(-1).text);
+            const {key, variantId} = invalidTargets[0];
+            assert.ok(previousValidationError.includes(`图片 ${key} / 变体 ${variantId}`));
+            assert.match(previousValidationError, /patch\.segments.*\[0\]/);
+        }
+        return response;
+    });
+    configureVariants(f, ['red', 'blue', 'green', 'white', 'black', 'purple']);
+    await f.run({batched:true});
+    assert.equal(repaired, true);
+    assert.equal(f.requests.filter(request => request.scope.slotId === 'product-image-plan-outline').length, 1);
+    assert.ok(f.phases.includes('repairing'));
+    assert.equal(f.operations.length, 1);
+    assert.equal(f.parameter.metadata.productImagePlan.imageCount, 12);
+});
+
+test('17张图和6种变体中出现错编号与重复编号时，只补写未保存的目标', async () => {
+    const slot = 'product-image-plan-group:1';
+    let missing;
+    let variantCalls = 0;
+    const progress = [];
+    const f = fixture(request => {
+        const response = sharedResponse(request, 17);
+        const data = requestData(request);
+        if (request.scope.slotId !== slot || !data.targets[0].variantId) return response;
+        variantCalls++;
+        if (variantCalls === 1) {
+            missing = data.targets.slice(0, 2);
+            response.prompts[0].variantId = 'unknown-variant';
+            response.prompts.push(structuredClone(response.prompts[1]));
+        } else {
+            assert.deepEqual(data.targets, missing);
+        }
+        return response;
+    });
+    configureVariants(f, ['red', 'blue', 'green', 'white', 'black', 'purple']);
+    await f.run({batched:true,onRepairProgress:value => progress.push(value)});
+    assert.equal(variantCalls, 2);
+    assert.equal(f.requests.filter(request => request.scope.slotId === 'product-image-plan-outline').length, 1);
+    assert.equal(f.operations.length, 1);
+    assert.deepEqual(progress.at(-1), {total:102,completed:102,base:{total:17,completed:17}});
+});
+
+test('同批持续返回损坏的 JSON 时最多修正两次，并给出校验原因', async t => {
+    const schedule = globalThis.setTimeout;
+    t.mock.method(globalThis, 'setTimeout', callback => schedule(callback, 0));
+    const f = fixture([batchOutline(3), '{', '{', '{']);
+    f.parameter.metadata.productImagePlan = undefined;
+    await assert.rejects(f.run({batched:true}), /本批提示词未通过检查.*可解析的闭合 JSON/);
+    assert.equal(f.requests.length, 4);
+    assert.ok(f.parameter.metadata.productPlanningCandidate.batches);
+    assert.equal(f.operations.length, 0);
 });
 
 test('一组结果不明时其余组照常保存，继续策划只取未完成那组的原任务', async () => {
@@ -564,16 +638,17 @@ test('已结束但结果缺失的批次自动补跑，其他进度保留', async
     let previousId;
     const f = fixture([batchOutline(3), batchPatch(0,3)], {
         beforeRequest(index, request) {
-            if (index !== 2) return;
+            if (index < 2) return;
             assert.equal(request.previous.taskId, previousId);
             const missing = {id:previousId, state:'failed', reason:'upstream_result_missing'};
             assert.equal(request.canRetryFailure({...missing, state:'uncertain'}, true), false);
             assert.equal(request.canRetryFailure(missing, true), true);
-            assert.equal(request.canRetryFailure({...missing, id:'replacement-task'}, false), false);
-            assert.equal(request.canRetryFailure({...missing, id:'replacement-task'}, true), false);
+            assert.equal(request.canRetryFailure(missing, true), true);
+            assert.equal(request.canRetryFailure({...missing, id:'another-task'}, false), index === 2);
+            if (index === 3) assert.equal(request.canRetryFailure({...missing, id:'another-task'}, true), false);
         },
         beforeApply(index, request, _current, id) {
-            if (index !== 1) return;
+            if (index !== 1 && index !== 2) return;
             previousId = id;
             assert.equal(request.canRetryFailure({id, state:'failed', reason:'upstream_result_missing'}, false), true);
             throw Object.assign(Error('结果缺失'), {code:'generation_retryable_failure'});
@@ -581,8 +656,8 @@ test('已结束但结果缺失的批次自动补跑，其他进度保留', async
     });
     f.parameter.metadata.productImagePlan = undefined;
     await f.run({batched:true});
-    assert.equal(f.requests.length, 3);
-    assert.equal(f.requests[1].scope.slotId, f.requests[2].scope.slotId);
+    assert.equal(f.requests.length, 4);
+    assert.ok(f.requests.slice(1).every(request => request.scope.slotId === f.requests[1].scope.slotId));
     assert.equal(f.operations.length, 1);
     assert.ok(f.phases.includes('reconnecting'));
     assert.equal(f.phases.at(-1), 'ready');
@@ -628,6 +703,55 @@ test('上游明确限流时自动补跑当前批，不重跑提纲', async () =>
     assert.deepEqual(f.requests.map(request => request.scope.slotId),
         ['product-image-plan-outline','product-image-plan-batch','product-image-plan-batch']);
     assert.equal(f.operations.length, 1);
+});
+
+test('同一批持续限流时最多重试五次，保留提纲供下次继续', async t => {
+    const schedule = globalThis.setTimeout;
+    const delays = [];
+    t.mock.method(globalThis, 'setTimeout', (callback, milliseconds) => {
+        delays.push(milliseconds);
+        return schedule(callback, 0);
+    });
+    const f = fixture([batchOutline(3), batchPatch(0,3)], {
+        beforeApply(index) {
+            if (index >= 1 && index <= 6)
+                throw Object.assign(Error('限流'), {code:'generation_retryable_failure'});
+        },
+    });
+    f.parameter.metadata.productImagePlan = undefined;
+    await assert.rejects(f.run({batched:true}), /自动重试已达上限/);
+    assert.equal(f.requests.length, 7);
+    assert.deepEqual(delays, [1000, 2000, 4000, 8000, 16000]);
+    assert.equal(f.phases.filter(phase => phase === 'reconnecting').length, 5);
+    assert.ok(f.parameter.metadata.productPlanningCandidate.batches);
+    assert.equal(f.operations.length, 0);
+    await f.run({batched:true});
+    assert.equal(f.requests.length, 8);
+    assert.equal(f.requests[7].scope.slotId, f.requests[6].scope.slotId);
+    assert.equal(f.operations.length, 1);
+});
+
+test('持续无法读取原任务时停止重连，保留原任务身份', async t => {
+    const schedule = globalThis.setTimeout;
+    t.mock.method(globalThis, 'setTimeout', callback => schedule(callback, 0));
+    let queries = 0, savedTaskId;
+    const f = fixture([batchOutline(3)], {
+        async beforeApply(index, request, _current, id) {
+            if (index !== 1) return;
+            savedTaskId = id;
+            await recoverGenerationResponse(() => {
+                queries++;
+                throw Object.assign(Error('本机服务断开'), {code:'generation_connection_unknown'});
+            }, {signal:request.signal, wait:request.retryWait});
+        },
+    });
+    f.parameter.metadata.productImagePlan = undefined;
+    await assert.rejects(f.run({batched:true}), /自动重试已达上限/);
+    assert.equal(queries, 6);
+    assert.equal(f.requests.length, 2);
+    assert.equal(f.phases.filter(phase => phase === 'reconnecting').length, 5);
+    assert.ok(f.parameter.metadata.gatewayGenerationTasks.some(task => task.taskId === savedTaskId));
+    assert.equal(f.operations.length, 0);
 });
 
 function fixture(responses, hooks = {}) {

@@ -7,24 +7,32 @@ import { publishTextPreview, clearTextPreview } from "./文本临时显示.mjs";
 import { requireModelConfigured } from "../产品配置/模型配置门禁";
 import { recoverGenerationResponse } from "../生成任务/本机任务响应恢复.mjs";
 
-export async function queryCanvasTextTask(scope: { productId: string; nodeId: string }, task: CanvasImageTask, signal: AbortSignal) {
+type TextConnectionRetryWait = NonNullable<Parameters<typeof recoverGenerationResponse>[1]>["wait"];
+
+export async function queryCanvasTextTask(scope: { productId: string; nodeId: string }, task: CanvasImageTask, signal: AbortSignal,
+    retryWait?: TextConnectionRetryWait) {
     const host = (window as unknown as { __guanGenerationHost?: {
         get(id: string): Promise<{ id: string; productId: string; nodeId: string; state: string; applied: boolean; reason?: string }>;
     } }).__guanGenerationHost;
     if (!host?.get) throw Error("本机任务查询端口尚未接入，请重新打开工作台。");
-    const result = await recoverGenerationResponse(() => host.get(task.taskId), { signal });
+    const result = await recoverGenerationResponse(() => host.get(task.taskId), { signal, wait: retryWait });
     if (result.id !== task.taskId || result.productId !== scope.productId || result.nodeId !== scope.nodeId)
         throw Error("原任务与当前产品或参数卡不匹配，未应用结果。");
     return result;
 }
 
-export async function confirmSavedCanvasText(scope: { productId: string; nodeId: string }, receipt: CanvasImageReceipt, signal: AbortSignal) {
+export async function confirmSavedCanvasText(scope: { productId: string; nodeId: string }, receipt: CanvasImageReceipt, signal: AbortSignal,
+    retryWait?: TextConnectionRetryWait) {
     signal.throwIfAborted();
     const host = (window as unknown as { __guanGenerationHost?: {
-        confirmSaved(task: { id: string; productId: string; nodeId: string }, options: { responseHash: string; signal: AbortSignal }): Promise<unknown>;
+        confirmSaved(task: { id: string; productId: string; nodeId: string }, options: {
+            responseHash: string; signal: AbortSignal; retryWait?: TextConnectionRetryWait;
+        }): Promise<unknown>;
     } }).__guanGenerationHost;
     if (!host?.confirmSaved) throw Error("本机任务确认端口尚未接入，请重新打开工作台；不会重新生成。");
-    await host.confirmSaved({ id: receipt.taskId, ...scope }, { responseHash: receipt.responseHash, signal });
+    await host.confirmSaved({ id: receipt.taskId, ...scope }, {
+        responseHash: receipt.responseHash, signal, ...(retryWait ? { retryWait } : {}),
+    });
     signal.throwIfAborted();
 }
 
@@ -55,6 +63,7 @@ export async function requestCanvasText(options: {
     onProgressText?: (text: string) => void;
     deferConfirm?: () => boolean;
     canRetryFailure?: Parameters<typeof runCanvasImageTask>[0]["canRetryFailure"];
+    retryWait?: TextConnectionRetryWait;
 }) {
     options.signal?.throwIfAborted();
     if (!options.previous) requireModelConfigured(options.config, "text", options.config.model || options.config.textModel);
@@ -64,7 +73,7 @@ export async function requestCanvasText(options: {
     let result = "", observedTaskId = "";
     try { await runCanvasImageTask({
         host, scope: options.scope, previous: options.previous, signal: options.signal, retry: options.retry, recoverOnly: options.recoverOnly, deferConfirm: options.deferConfirm,
-        canRetryFailure: options.canRetryFailure,
+        canRetryFailure: options.canRetryFailure, retryWait: options.retryWait,
         prepare: async () => {
             requireModelConfigured(config, "text", config.model || config.textModel);
             const channel = resolveModelRequestConfig(config, config.model || config.textModel);
