@@ -28,7 +28,7 @@ import { PRODUCT_PLAN_REPAIR_ROLE, PRODUCT_PLAN_VARIANT_REPAIR_ROLE, ProductPlan
     productPlanningCommit, productPlanningCommitPatch, productPlanningTaskSource, productPlanningTaskSourcePatch,
     savedProductPlanningCandidate, validateProductPlanConfirmations, validateRepairedProductPlan, type ProductPlanningCandidate, type VariantRepairProgress } from "./商品策划协议恢复";
 import { PRODUCT_BATCH_ROLE, PRODUCT_BATCH_SLOT, PRODUCT_CONCISE_OUTLINE, PRODUCT_OUTLINE_CONFIRMATION_LINKS, PRODUCT_OUTLINE_OUTPUT, PRODUCT_OUTLINE_SLOT, PRODUCT_PLANNING_CONCURRENCY, PRODUCT_SHARED_BASE_ROLE, PRODUCT_VARIANT_PATCH_ROLE,
-    isProductPlanningGroup, productPlanningBaseProgress, productPlanningBatch, productPlanningGroups, productPlanningOutline } from "./商品策划分批";
+    PRODUCT_VARIANT_PATCH_REQUEST_ROLE, isProductPlanningGroup, productPlanningBaseProgress, productPlanningBatch, productPlanningGroups, productPlanningOutline } from "./商品策划分批";
 import { backgroundDeviceSlots, foregroundActivity } from "../安全与批量/前台活动.mjs";
 
 async function saved(productId: string) {
@@ -153,7 +153,6 @@ const planningRetryLimit = (cause?: unknown) =>
 function stagedRetryBackoff(error: unknown, attempts: number) {
     const code = (error as { code?: string } | null)?.code || "";
     if (!stagedRetryCodes.has(code)) return undefined;
-    if (code === "product_plan_batch_invalid" && attempts >= 2) throw error;
     if (attempts >= MAX_STAGED_RETRIES)
         throw planningRetryLimit(error);
     return 1000 * 2 ** attempts;
@@ -613,7 +612,15 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
             const content = await withReferences({facts: {...facts, variants, images: facts.images.filter(image => ids.has(image.id))},
                 requirements, overview: batch.overview, style: batch.style, images: batch.images, targets: batch.scope,
                 confirmations: batch.confirmations.filter(field => field.imageKeys.some(key => targetKeys.has(key))), confirmationInputs: scopedInputs}, ids);
-            const role = batch.mode === "patch" ? PRODUCT_VARIANT_PATCH_ROLE : `${planningRole}\n\n${PRODUCT_BATCH_ROLE}`
+            const patchRequirements = batch.mode === "patch"
+                ? `\n\n本批逐目标必填索引（只按此表返回）：\n${JSON.stringify(batch.scope.map(target => {
+                    const image = batch.images.find(item => item.key === target.key);
+                    const slots = image && "variantSlots" in image ? image.variantSlots : undefined;
+                    return {key: target.key, variantId: target.variantId,
+                        segments: slots?.segments ?? [], designSegments: slots?.designSegments ?? []};
+                }))}`
+                : "";
+            const role = batch.mode === "patch" ? `${PRODUCT_VARIANT_PATCH_REQUEST_ROLE}${patchRequirements}` : `${planningRole}\n\n${PRODUCT_BATCH_ROLE}`
                 + (batch.mode === "base" ? `\n\n${PRODUCT_SHARED_BASE_ROLE}` : "")
                 + (batch.images.some(image => "variantMainBriefs" in image)
                     ? "\n\n有 variantMainBriefs 时，用目标 variantId 对应的原构图与设计说明撰写主图全文，沿用共用用途的 key 和交付规格。" : "");
@@ -650,7 +657,8 @@ async function executeProductImagePlan(ctx: CanvasNodeContext, productId: string
                                 apply: text => {
                                     // The host serializes writes; rebase onto other groups' already saved progress.
                                     let response;
-                                    try { response = productPlanningBatch(candidate!.response, variantIds, keys, adaptive).merge(text, true); }
+                                    try { response = productPlanningBatch(candidate!.response, variantIds, keys, adaptive)
+                                        .merge(text, true, batchFeedback.has(slotId)); }
                                     catch (cause) { invalid = {cause}; return; }
                                     const {total, completed} = productPlanningBatch(response, variantIds);
                                     checkpointResult(response, slotId, {total, completed});

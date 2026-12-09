@@ -316,13 +316,62 @@ test('17张图和6种变体中出现错编号与重复编号时，只补写未�
     assert.deepEqual(progress.at(-1), {total:102,completed:102,base:{total:17,completed:17}});
 });
 
-test('同批持续返回损坏的 JSON 时最多修正两次，并给出校验原因', async t => {
+test('变体组连续漏掉必填设计片段时，只对遗漏目标独立写全文', async t => {
     const schedule = globalThis.setTimeout;
     t.mock.method(globalThis, 'setTimeout', callback => schedule(callback, 0));
-    const f = fixture([batchOutline(3), '{', '{', '{']);
+    const ids = ['red', 'blue', 'green', 'white', 'black', 'purple'];
+    const slot = 'product-image-plan-group:1';
+    let missing, patches = 0, rewrites = 0;
+    const f = fixture(request => {
+        const {targets, images} = requestData(request);
+        if (!targets) return batchOutline(17);
+        if (targets[0].variantId === null) {
+            return {prompts:targets.map(({key}) => {
+                const index = Number(key.slice(5));
+                const base = sharedBatch(index,index+1).prompts[0];
+                base.variantSlots.designSegments = [0];
+                return base;
+            })};
+        }
+        if (!images[0].variantSlots) {
+            assert.equal(request.scope.slotId, slot);
+            assert.deepEqual(targets, [missing]);
+            rewrites++;
+            return {prompts:targets.map(target => ({...batchPatch(0,1).prompts[0], ...target}))};
+        }
+        const prompts = targets.map(({key, variantId}) => {
+            const entry = variantPatch(key, variantId);
+            entry.patch.designSegments = {0:design};
+            return entry;
+        });
+        if (request.scope.slotId === slot) {
+            patches++;
+            missing ??= targets[0];
+            assert.ok(request.messages[0].content.includes(JSON.stringify({...missing, segments:[0], designSegments:[0]})));
+            if (patches === 2) assert.match(request.messages[1].content.at(-1).text, /patch\.designSegments/);
+            delete prompts[0].patch.designSegments;
+        }
+        return {prompts};
+    });
+    configureVariants(f, ids);
+    await f.run({batched:true});
+    assert.equal(patches, 2);
+    assert.equal(rewrites, 1);
+    assert.equal(f.operations.length, 1);
+    assert.equal(f.parameter.metadata.productImagePlan.imageCount, 17);
+});
+
+test('同批持续返回损坏的 JSON 时在限定次数后停止并保留进度', async t => {
+    const schedule = globalThis.setTimeout;
+    t.mock.method(globalThis, 'setTimeout', callback => schedule(callback, 0));
+    const f = fixture([batchOutline(3), ...Array(6).fill('{')]);
     f.parameter.metadata.productImagePlan = undefined;
-    await assert.rejects(f.run({batched:true}), /本批提示词未通过检查.*可解析的闭合 JSON/);
-    assert.equal(f.requests.length, 4);
+    await assert.rejects(f.run({batched:true}), error => {
+        assert.match(error.message, /自动重试已达上限/);
+        assert.match(error.cause.message, /本批提示词未通过检查.*可解析的闭合 JSON/);
+        return true;
+    });
+    assert.equal(f.requests.length, 7);
     assert.ok(f.parameter.metadata.productPlanningCandidate.batches);
     assert.equal(f.operations.length, 0);
 });
