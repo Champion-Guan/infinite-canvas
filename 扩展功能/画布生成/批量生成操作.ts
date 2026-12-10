@@ -26,8 +26,8 @@ import { foregroundActivity } from "../安全与批量/前台活动.mjs";
 export function batchImageCapacity(device: { hardwareConcurrency?: number; deviceMemory?: number } = {}) {
     const cores = device.hardwareConcurrency || 4;
     const memory = device.deviceMemory;
-    const ceiling = Math.max(2, Math.min(16, Math.floor(cores * 1.5), memory ? Math.floor(memory * 2) : 12));
-    const initial = Math.min(ceiling, Math.max(2, Math.min(6, Math.floor(cores / 2) + 2)));
+    const ceiling = Math.max(8, Math.min(32, Math.floor(cores * 2), memory ? Math.floor(memory * 4) : 24));
+    const initial = Math.min(ceiling, Math.max(6, Math.min(10, Math.ceil(cores * 0.8), memory ? Math.ceil(memory) : 10)));
     return { initial, ceiling };
 }
 
@@ -41,38 +41,52 @@ export function runAdaptiveImageBatch<T>(
 ) {
     return new Promise<void>((resolve, reject) => {
         foregroundActivity.observe();
-        let cursor = 0, active = 0, limit = initial, healthy = 0, scheduled = false;
+        let cursor = 0, active = 0, limit = initial, scheduled = false, wasBusy = false;
+        const rampInterval = 750;
+        let nextRamp = timing.now() + rampInterval;
         let failure: { reason: unknown } | undefined;
+        const foregroundDelay = () => {
+            const delay = timing.busyFor?.() || 0;
+            if (delay && !wasBusy) limit = Math.max(1, Math.floor(limit / 2));
+            if (delay || wasBusy) nextRamp = timing.now() + rampInterval;
+            wasBusy = Boolean(delay);
+            return delay;
+        };
         const advance = () => {
             if (cursor === jobs.length) {
                 if (!active) failure ? reject(failure.reason) : resolve();
                 return;
             }
-            if (scheduled || active >= limit) return;
+            const busy = foregroundDelay();
+            if (scheduled || (active >= limit && limit >= ceiling && !busy)) return;
+            const now = timing.now();
+            const delay = Math.max(16, busy || (active >= limit ? Math.min(50, nextRamp - now) : 0));
             scheduled = true;
-            const queuedAt = timing.now();
-            const foregroundDelay = timing.busyFor?.() || 0;
             timing.schedule(() => {
                 scheduled = false;
-                if (timing.busyFor?.()) {
-                    healthy = 0;
+                if (cursor === jobs.length) return;
+                const checkedAt = timing.now();
+                if (foregroundDelay()) {
                     advance();
                     return;
                 }
-                if (timing.now() - queuedAt - foregroundDelay > 48) {
-                    limit = Math.max(2, Math.floor(limit / 2));
-                    healthy = 0;
-                } else if (++healthy >= 8) {
+                if (!busy && checkedAt - now - delay > 48) {
+                    limit = Math.max(1, Math.floor(limit / 2));
+                    nextRamp = checkedAt + rampInterval;
+                } else if (checkedAt >= nextRamp && active >= limit) {
                     limit = Math.min(ceiling, limit + 1);
-                    healthy = 0;
+                    nextRamp = checkedAt + rampInterval;
                 }
                 if (active < limit) start();
                 advance();
-            }, Math.max(16, foregroundDelay));
+            }, delay);
         };
         const start = () => {
+            if (cursor >= jobs.length || active >= limit) return;
             active++;
-            void run(jobs[cursor++]).catch(reason => { failure ??= { reason }; }).finally(() => {
+            void run(jobs[cursor++]).catch(reason => {
+                failure ??= { reason };
+            }).finally(() => {
                 active--;
                 advance();
             });

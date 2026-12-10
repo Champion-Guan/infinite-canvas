@@ -203,13 +203,13 @@ test('批量生图有界并发，失败继续，运行中卡片跳过且重复�
   });
   const first = api.generateAllConfigNodes();
   await api.generateAllConfigNodes();
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 6);
   assert.match(notices[0], /6 个生图任务.*按本机负载自动调度/);
   assert.doesNotMatch(notices[0], /最多同时|视频|音频|文本/);
   while (calls.length < 6) { gates.splice(0).forEach(done => done()); await new Promise(done => setTimeout(done, 20)); }
   while (gates.length) gates.shift()();
   await first;
-  assert.equal(peak, 4); assert.equal(new Set(calls).size, 6); assert.ok(!calls.includes('busy'));
+  assert.equal(peak, 6); assert.equal(new Set(calls).size, 6); assert.ok(!calls.includes('busy'));
   assert.match(warnings[0], /1 个任务提交失败/);
   assert.equal(new Set(placements.map(item => item.columnX)).size, 1);
   assert.equal(new Set(placements.map(item => item.batchId)).size, 1);

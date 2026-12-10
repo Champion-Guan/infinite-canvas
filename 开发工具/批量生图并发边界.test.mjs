@@ -144,11 +144,11 @@ test('204个生图任务分批补位，预检期间让出事件循环，每个�
     try {
         assert.equal(f.calls.length, 0);
         while (!f.calls.length) await new Promise(resolve => setTimeout(resolve, 1));
-        assert.equal(f.activeImage, 4);
+        assert.equal(f.activeImage, 6);
         assert.match(f.messages[0][1], /204 个生图任务.*按本机负载自动调度/);
     } finally { f.gate.resolve(); await running; }
     assert.equal(new Set(f.calls.map(call => call.id)).size, 204);
-    assert.ok(f.maxImage <= 6);
+    assert.ok(f.maxImage <= 8);
     assert.equal(f.activeImage, 0);
 });
 
@@ -159,8 +159,8 @@ test('混合批量中生图按设备调度，视频等模式继续最多3路', a
     ]);
     const running = f.api.generateAllConfigNodes();
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(f.calls.filter(item => item.mode === 'image').length, 4);
-    assert.equal(f.maxImage, 4);
+    assert.equal(f.calls.filter(item => item.mode === 'image').length, 5);
+    assert.equal(f.maxImage, 5);
     assert.equal(f.maxBounded, 3);
     assert.equal(f.activeBounded, 3);
     f.gate.resolve();
@@ -170,14 +170,14 @@ test('混合批量中生图按设备调度，视频等模式继续最多3路', a
 });
 
 test('尚在排队的配置被删除或停用后跳过', async () => {
-    const f = await fixture(Array.from({ length: 7 }, (_, index) => node(`image-${index}`)));
+    const f = await fixture(Array.from({ length: 8 }, (_, index) => node(`image-${index}`)));
     const running = f.api.generateAllConfigNodes();
-    assert.equal(f.calls.length, 4);
-    f.nodesRef.current.splice(4, 1);
-    f.nodesRef.current[4].metadata.productPromptRetired = true;
+    assert.equal(f.calls.length, 6);
+    f.nodesRef.current.splice(7, 1);
+    f.nodesRef.current[6].metadata.productPromptRetired = true;
     f.gate.resolve();
     await running;
-    assert.deepEqual(f.calls.map(call => call.id), ['image-0', 'image-1', 'image-2', 'image-3', 'image-6']);
+    assert.deepEqual(f.calls.map(call => call.id), ['image-0', 'image-1', 'image-2', 'image-3', 'image-4', 'image-5']);
 });
 
 test('执行全部配置一次展开所有变体，传递快照与位置，不按变体串行', async () => {
@@ -187,46 +187,57 @@ test('执行全部配置一次展开所有变体，传递快照与位置，不�
     const f = await fixture([input.parameter, input.text, ...configs], connections);
     const running = f.api.generateAllConfigNodes();
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(f.calls.length, 4); assert.equal(f.maxImage, 4);
+    assert.equal(f.calls.length, 6); assert.equal(f.maxImage, 6);
     f.gate.resolve(); await running;
     assert.equal(f.calls.length, 8);
     assert.equal(f.calls.filter(call => call.placement.productVariant.snapshot.id === 'red').length, 4);
     assert.equal(f.calls.filter(call => call.placement.productVariant.snapshot.id === 'blue').length, 4);
 });
 
-test('按核心数和内存选择并发，浏览器积压时暂停补位，恢复后逐步提高并发', async () => {
+test('按核心数和内存选择起始并发与上限，空闲时允许更快扩容', async () => {
     const { batchImageCapacity, runAdaptiveImageBatch } = await load();
-    assert.deepEqual(batchImageCapacity({ hardwareConcurrency: 4, deviceMemory: 2 }), { initial: 4, ceiling: 4 });
-    assert.deepEqual(batchImageCapacity({ hardwareConcurrency: 16, deviceMemory: 8 }), { initial: 6, ceiling: 16 });
-    const timers = [], tasks = [];
-    let time = 0;
-    const tick = async (delay = 16) => {
-        assert.ok(timers.length);
-        time += delay;
-        timers.shift()();
-    };
-    const flush = () => new Promise(resolve => setImmediate(resolve));
-    const run = runAdaptiveImageBatch(Array.from({ length: 20 }, (_, index) => index), () => {
+    assert.deepEqual(batchImageCapacity({ hardwareConcurrency: 2, deviceMemory: 2 }), { initial: 6, ceiling: 8 });
+    assert.deepEqual(batchImageCapacity({ hardwareConcurrency: 4, deviceMemory: 2 }), { initial: 6, ceiling: 8 });
+    assert.deepEqual(batchImageCapacity({ hardwareConcurrency: 10, deviceMemory: 8 }), { initial: 8, ceiling: 20 });
+    assert.deepEqual(batchImageCapacity({ hardwareConcurrency: 16, deviceMemory: 8 }), { initial: 8, ceiling: 32 });
+    let active = 0, maximum = 0, started = 0;
+    await runAdaptiveImageBatch(Array.from({ length: 5 }, (_, index) => index), async () => {
+        active++; started++; maximum = Math.max(maximum, active);
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        active--;
+    }, { initial: 2, ceiling: 5 }, { now: () => performance.now(), schedule: (callback, delay = 16) => setTimeout(callback, delay), busyFor: () => 0 });
+    assert.equal(started, 5);
+    assert.equal(maximum, 5, '持续空闲时按间隔扩容至设备并发上限');
+});
+test('用户开始操作时降低目标并发并暂停补位，空闲后继续', async () => {
+    const { runAdaptiveImageBatch } = await load();
+    let busy = false;
+    const gates = [], started = [];
+    const run = runAdaptiveImageBatch(Array.from({ length: 12 }, (_, index) => index), async job => {
+        started.push(job);
         const gate = deferred();
-        tasks.push(gate);
-        return gate.promise;
-    }, { initial: 4, ceiling: 6 }, { now: () => time, schedule: callback => timers.push(callback) });
-    assert.equal(tasks.length, 4);
-    tasks[0].resolve(); await flush(); await tick(80);
-    tasks[1].resolve(); await flush();
-    assert.equal(timers.length, 0);
-    tasks[2].resolve(); await flush();
-    for (let index = 0; index < 8; index++) {
-        await tick();
-        if (index < 7) { tasks[index + 3].resolve(); await flush(); }
+        gates.push(gate);
+        await gate.promise;
+        return true;
+    }, { initial: 4, ceiling: 8 }, {
+        now: () => performance.now(), schedule: (callback, delay = 16) => setTimeout(callback, delay), busyFor: () => busy ? 250 : 0,
+    });
+    assert.equal(started.length, 4);
+    busy = true;
+    gates[0].resolve();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal(started.length, 4, '交互期间不启动新请求');
+    gates[1].resolve();
+    gates[2].resolve();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    busy = false;
+    await new Promise(resolve => setTimeout(resolve, 600));
+    assert.equal(started.length, 5, '交互时减半后的目标并发保持生效，空闲后恢复补位');
+    while (started.length < 12) {
+        for (const gate of gates) gate.resolve();
+        await new Promise(resolve => setTimeout(resolve, 20));
     }
-    assert.equal(timers.length, 1, '连续健康后能再补一个并发槽位');
-    await tick();
-    while (tasks.length < 20) {
-        tasks.forEach(task => task.resolve());
-        await flush(); await tick();
-    }
-    tasks.forEach(task => task.resolve());
+    for (const gate of gates) gate.resolve();
     await run;
 });
 test('保留已经开始的请求，拖动期间暂停补位，放手后才提交下一项', async () => {
